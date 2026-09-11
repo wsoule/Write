@@ -100,8 +100,87 @@ public enum VimMotions {
             }
             let end = lineEnd(of: line, in: t)
             return end > lineStart(of: line, in: t) ? end - 1 : end
+        case .wordForward(let big):
+            return repeated(n, from: p) { wordForwardOnce(from: $0, in: t, big: big) }
+        case .wordEnd(let big):
+            return repeated(n, from: p) { wordEndOnce(from: $0, in: t, big: big) }
+        case .wordBackward(let big):
+            return repeated(n, from: p) { wordBackwardOnce(from: $0, in: t, big: big) }
         default:
             return nil   // filled in by later tasks
         }
+    }
+
+    // MARK: - Words
+
+    /// Vim's three classes: blank, a run of punctuation, a run of word
+    /// characters. `big` (W/B/E) collapses the last two.
+    enum CharClass { case blank, punctuation, word }
+
+    static func charClass(_ c: unichar, big: Bool) -> CharClass {
+        if c == newline || isBlank(c) { return .blank }
+        if big { return .word }
+        guard let scalar = Unicode.Scalar(c) else { return .word }   // surrogate half: part of a word
+        if scalar == "_" || CharacterSet.alphanumerics.contains(scalar) { return .word }
+        return .punctuation
+    }
+
+    /// An empty line is a word of its own for `w` and `b`.
+    static func isEmptyLine(at i: Int, in t: NSString) -> Bool {
+        i < t.length && t.character(at: i) == newline && (i == 0 || t.character(at: i - 1) == newline)
+    }
+
+    static func wordForwardOnce(from p: Int, in t: NSString, big: Bool) -> Int? {
+        let n = t.length
+        guard p < n else { return nil }
+        var i = p
+        let startClass = charClass(t.character(at: i), big: big)
+        if startClass != .blank {
+            while i < n, t.character(at: i) != newline,
+                  charClass(t.character(at: i), big: big) == startClass { i += 1 }
+        }
+        while i < n, charClass(t.character(at: i), big: big) == .blank {
+            if i != p, isEmptyLine(at: i, in: t) { return i }
+            i += 1
+        }
+        return i == p ? nil : i
+    }
+
+    static func wordEndOnce(from p: Int, in t: NSString, big: Bool) -> Int? {
+        let n = t.length
+        var i = p + 1
+        while i < n, charClass(t.character(at: i), big: big) == .blank { i += 1 }
+        guard i < n else { return nil }
+        let c = charClass(t.character(at: i), big: big)
+        while i + 1 < n, t.character(at: i + 1) != newline,
+              charClass(t.character(at: i + 1), big: big) == c { i += 1 }
+        return i
+    }
+
+    static func wordBackwardOnce(from p: Int, in t: NSString, big: Bool) -> Int? {
+        guard p > 0 else { return nil }
+        var i = p - 1
+        while i > 0, charClass(t.character(at: i), big: big) == .blank {
+            if isEmptyLine(at: i, in: t) { return i }
+            i -= 1
+        }
+        if charClass(t.character(at: i), big: big) == .blank { return 0 }
+        let c = charClass(t.character(at: i), big: big)
+        while i > 0, t.character(at: i - 1) != newline,
+              charClass(t.character(at: i - 1), big: big) == c { i -= 1 }
+        return i
+    }
+
+    /// Applies a single-step motion `count` times, keeping the last position
+    /// that moved so a count that runs off the end still goes as far as it can.
+    static func repeated(_ count: Int, from p: Int, _ step: (Int) -> Int?) -> Int? {
+        var position = p
+        var moved = false
+        for _ in 0..<count {
+            guard let next = step(position) else { break }
+            position = next
+            moved = true
+        }
+        return moved ? position : nil
     }
 }
