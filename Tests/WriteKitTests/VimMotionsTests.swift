@@ -112,4 +112,49 @@ final class VimMotionsTests: XCTestCase {
         XCTAssertNil(VimMotions.target(of: .find("e", forward: true, till: false), from: 0, in: line), "does not cross lines")
         XCTAssertNil(VimMotions.target(of: .find("z", forward: true, till: false), from: 0, in: line))
     }
+
+    func testExclusiveInclusiveAndLinewiseRanges() {
+        let text = "foo bar\nbaz"
+        // dw: exclusive — the next word's first char survives.
+        XCTAssertEqual(VimMotions.operandRange(of: .wordForward(big: false), from: 0, in: text),
+                       VimOperandRange(range: NSRange(location: 0, length: 4), linewise: false))
+        // de: inclusive — the word's last char goes too.
+        XCTAssertEqual(VimMotions.operandRange(of: .wordEnd(big: false), from: 0, in: text),
+                       VimOperandRange(range: NSRange(location: 0, length: 3), linewise: false))
+        // d$: inclusive to the end of the line, never the newline.
+        XCTAssertEqual(VimMotions.operandRange(of: .lineEnd, from: 4, in: text),
+                       VimOperandRange(range: NSRange(location: 4, length: 3), linewise: false))
+        // db: backwards ranges are normalised.
+        XCTAssertEqual(VimMotions.operandRange(of: .wordBackward(big: false), from: 6, in: text),
+                       VimOperandRange(range: NSRange(location: 4, length: 2), linewise: false))
+        // dG: linewise from this line to the end.
+        XCTAssertEqual(VimMotions.operandRange(of: .documentEnd, from: 1, in: text),
+                       VimOperandRange(range: NSRange(location: 0, length: 11), linewise: true))
+    }
+
+    func testDeleteWordOnTheLastWordOfALineStopsAtTheLine() {
+        // Vim's special case: dw never eats the newline.
+        let text = "foo bar\nbaz"
+        XCTAssertEqual(VimMotions.operandRange(of: .wordForward(big: false), from: 4, in: text),
+                       VimOperandRange(range: NSRange(location: 4, length: 3), linewise: false))
+    }
+
+    func testFailedMotionGivesNoRange() {
+        XCTAssertNil(VimMotions.operandRange(of: .left, from: 0, in: "abc"))
+        XCTAssertNil(VimMotions.operandRange(of: .find("z", forward: true, till: false), from: 0, in: "abc"))
+    }
+
+    func testLineRangesIncludeTheNewlineOrEatThePrecedingOne() {
+        let text = "one\ntwo\nthree"
+        XCTAssertEqual(VimMotions.lineRange(at: 5, in: text),
+                       VimOperandRange(range: NSRange(location: 4, length: 4), linewise: true), "dd on a middle line")
+        XCTAssertEqual(VimMotions.lineRange(at: 0, in: text, count: 2),
+                       VimOperandRange(range: NSRange(location: 0, length: 8), linewise: true), "2dd")
+        XCTAssertEqual(VimMotions.lineRange(at: 10, in: text),
+                       VimOperandRange(range: NSRange(location: 7, length: 6), linewise: true), "dd on the last line takes the newline before it")
+        XCTAssertEqual(VimMotions.lineRange(at: 0, in: "only"),
+                       VimOperandRange(range: NSRange(location: 0, length: 4), linewise: true))
+        XCTAssertEqual(VimMotions.linesRange(from: 9, to: 1, in: text),
+                       VimOperandRange(range: NSRange(location: 0, length: 13), linewise: true), "dk from the last line")
+    }
 }

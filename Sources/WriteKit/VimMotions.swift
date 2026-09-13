@@ -13,6 +13,17 @@ public enum VimMotion: Equatable {
     case displayLineDown, displayLineUp
 }
 
+/// What an operator acts on: the range and whether it is whole lines.
+public struct VimOperandRange: Equatable {
+    public let range: NSRange
+    public let linewise: Bool
+
+    public init(range: NSRange, linewise: Bool) {
+        self.range = range
+        self.linewise = linewise
+    }
+}
+
 public enum VimMotions {
     static let newline: unichar = 0x0A
 
@@ -123,6 +134,78 @@ public enum VimMotions {
         }
     }
 
+    // MARK: - Operator ranges
+
+    /// The text an operator covers when combined with `motion`, following
+    /// vim's exclusive / inclusive / linewise rules. Nil when the motion
+    /// cannot move, in which case the operator is cancelled.
+    public static func operandRange(of motion: VimMotion, from position: Int, in text: String,
+                                    count: Int = 1) -> VimOperandRange? {
+        let t = text as NSString
+        let p = min(max(position, 0), t.length)
+
+        switch motion {
+        case .documentStart, .documentEnd, .line, .displayLineDown, .displayLineUp:
+            let n = max(1, min(count, 10_000))
+            switch motion {
+            case .displayLineDown:
+                return linesRange(from: p, to: startOfLine(number: lineNumber(of: p, in: t) + n, in: t), in: text)
+            case .displayLineUp:
+                return linesRange(from: p, to: startOfLine(number: max(1, lineNumber(of: p, in: t) - n), in: t), in: text)
+            default:
+                guard let target = target(of: motion, from: p, in: text, count: count) else { return nil }
+                return linesRange(from: p, to: target, in: text)
+            }
+        default:
+            guard var target = target(of: motion, from: p, in: text, count: count) else { return nil }
+            let inclusive: Bool
+            switch motion {
+            case .wordEnd, .lineEnd, .find: inclusive = true   // f/t inclusive; F/T (exclusive) return early below
+            default: inclusive = false
+            }
+            if case .find(_, let forward, _) = motion, !forward {
+                // F and T are exclusive.
+                return VimOperandRange(range: NSRange(location: target, length: p - target), linewise: false)
+            }
+            if case .wordForward = motion, target > lineEnd(of: p, in: t) {
+                // dw on the last word of a line stops at the line, never
+                // the newline.
+                target = lineEnd(of: p, in: t)
+            }
+            if case .lineEnd = motion, lineIsEmpty(containing: target, in: t) {
+                return VimOperandRange(range: NSRange(location: p, length: 0), linewise: false)
+            }
+            var lo = min(p, target)
+            var hi = max(p, target)
+            if inclusive { hi = min(hi + 1, t.length) }
+            lo = max(0, lo)
+            return VimOperandRange(range: NSRange(location: lo, length: hi - lo), linewise: false)
+        }
+    }
+
+    /// Whole lines from the one at `position`, `count` of them: for `dd`,
+    /// `yy`, `cc`. Takes the trailing newline, or the preceding one on the
+    /// last line, so deleting a line never leaves an empty one behind.
+    public static func lineRange(at position: Int, in text: String, count: Int = 1) -> VimOperandRange {
+        let t = text as NSString
+        let n = max(1, min(count, 10_000))
+        let start = lineStart(of: position, in: t)
+        return linesRange(from: start, to: startOfLine(number: lineNumber(of: start, in: t) + n - 1, in: t), in: text)
+    }
+
+    /// Whole lines spanning the two positions, in either order.
+    public static func linesRange(from a: Int, to b: Int, in text: String) -> VimOperandRange {
+        let t = text as NSString
+        var lo = lineStart(of: min(a, b), in: t)
+        var hi = lineEnd(of: max(a, b), in: t)
+        if hi < t.length {
+            hi += 1
+        } else if lo > 0 {
+            lo -= 1
+        }
+        return VimOperandRange(range: NSRange(location: lo, length: hi - lo), linewise: true)
+    }
+
     // MARK: - Words
 
     /// Vim's three classes: blank, a run of punctuation, a run of word
@@ -210,6 +293,18 @@ public enum VimMotions {
             remaining -= 1
         }
         return start
+    }
+
+    /// 1-based, like `G` counts.
+    static func lineNumber(of position: Int, in t: NSString) -> Int {
+        var number = 1
+        var i = 0
+        let p = min(max(position, 0), t.length)
+        while i < p {
+            if t.character(at: i) == newline { number += 1 }
+            i += 1
+        }
+        return number
     }
 
     static func lineIsEmpty(containing i: Int, in t: NSString) -> Bool {
