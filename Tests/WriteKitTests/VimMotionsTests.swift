@@ -97,6 +97,7 @@ final class VimMotionsTests: XCTestCase {
         XCTAssertEqual(VimMotions.target(of: .paragraphBackward, from: 26, in: paragraphs), 22)
         XCTAssertEqual(VimMotions.target(of: .paragraphBackward, from: 23, in: paragraphs), 22, "same line as above → same target")
         XCTAssertEqual(VimMotions.target(of: .paragraphBackward, from: 5, in: paragraphs), 0, "first paragraph → document start")
+        XCTAssertEqual(VimMotions.target(of: .paragraphBackward, from: 22, in: paragraphs), 8, "from a blank line, skip its own blank run before looking for the previous one")
         XCTAssertEqual(VimMotions.target(of: .paragraphForward, from: 0, in: paragraphs, count: 2), 22)
     }
 
