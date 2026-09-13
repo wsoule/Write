@@ -106,6 +106,18 @@ public enum VimMotions {
             return repeated(n, from: p) { wordEndOnce(from: $0, in: t, big: big) }
         case .wordBackward(let big):
             return repeated(n, from: p) { wordBackwardOnce(from: $0, in: t, big: big) }
+        case .documentStart:
+            return firstNonBlank(ofLineAt: 0, in: t)
+        case .documentEnd:
+            return firstNonBlank(ofLineAt: t.length, in: t)
+        case .line(let number):
+            return firstNonBlank(ofLineAt: startOfLine(number: number, in: t), in: t)
+        case .paragraphForward:
+            return repeated(n, from: p) { paragraphForwardOnce(from: $0, in: t) }
+        case .paragraphBackward:
+            return repeated(n, from: p) { paragraphBackwardOnce(from: $0, in: t) }
+        case .find(let character, let forward, let till):
+            return find(character, from: p, in: t, forward: forward, till: till, count: n)
         default:
             return nil   // filled in by later tasks
         }
@@ -182,5 +194,84 @@ public enum VimMotions {
             moved = true
         }
         return moved ? position : nil
+    }
+
+    // MARK: - Lines by number, paragraphs, find
+
+    /// The start of 1-based line `number`, or of the last line when there
+    /// are fewer.
+    static func startOfLine(number: Int, in t: NSString) -> Int {
+        var start = 0
+        var remaining = max(1, number) - 1
+        while remaining > 0 {
+            let end = lineEnd(of: start, in: t)
+            guard end < t.length else { break }
+            start = end + 1
+            remaining -= 1
+        }
+        return start
+    }
+
+    static func lineIsEmpty(containing i: Int, in t: NSString) -> Bool {
+        lineStart(of: i, in: t) == lineEnd(of: i, in: t)
+    }
+
+    /// `}`: past the current paragraph to the next empty line, or past the
+    /// end of the text when there is none.
+    static func paragraphForwardOnce(from p: Int, in t: NSString) -> Int? {
+        let n = t.length
+        guard p < n else { return nil }
+        var i = p
+        while i < n, lineIsEmpty(containing: i, in: t) { i = lineEnd(of: i, in: t) + 1 }
+        while i < n, !lineIsEmpty(containing: i, in: t) { i = lineEnd(of: i, in: t) + 1 }
+        return min(i, n)
+    }
+
+    /// `{`: back over the current paragraph to the previous empty line, or
+    /// to the start of the text. Whether to first step out of a blank run
+    /// depends on the *starting* line, not the line above it — otherwise a
+    /// paragraph directly preceded by one blank line (the ordinary case)
+    /// overshoots past that blank into the paragraph before it.
+    static func paragraphBackwardOnce(from p: Int, in t: NSString) -> Int? {
+        guard p > 0 else { return nil }
+        let startedOnBlank = lineIsEmpty(containing: p, in: t)
+        guard var cursor = previousLineStart(before: lineStart(of: p, in: t), in: t) else { return 0 }
+        if startedOnBlank {
+            while lineIsEmpty(containing: cursor, in: t), let before = previousLineStart(before: cursor, in: t) { cursor = before }
+        }
+        while !lineIsEmpty(containing: cursor, in: t), let before = previousLineStart(before: cursor, in: t) { cursor = before }
+        return lineIsEmpty(containing: cursor, in: t) ? cursor : 0
+    }
+
+    private static func previousLineStart(before start: Int, in t: NSString) -> Int? {
+        start > 0 ? lineStart(of: start - 1, in: t) : nil
+    }
+
+    static func find(_ character: Character, from p: Int, in t: NSString,
+                     forward: Bool, till: Bool, count: Int) -> Int? {
+        let wanted = String(character) as NSString
+        guard wanted.length == 1 else { return nil }
+        let unit = wanted.character(at: 0)
+        var i = p
+        var found = 0
+        if forward {
+            let end = lineEnd(of: p, in: t)
+            while found < count {
+                i += 1
+                guard i < end else { return nil }
+                if t.character(at: i) == unit { found += 1 }
+            }
+            let target = till ? i - 1 : i
+            return target > p ? target : nil
+        } else {
+            let start = lineStart(of: p, in: t)
+            while found < count {
+                i -= 1
+                guard i >= start else { return nil }
+                if t.character(at: i) == unit { found += 1 }
+            }
+            let target = till ? i + 1 : i
+            return target < p ? target : nil
+        }
     }
 }

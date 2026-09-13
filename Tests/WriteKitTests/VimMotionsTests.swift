@@ -78,4 +78,37 @@ final class VimMotionsTests: XCTestCase {
         XCTAssertEqual(VimMotions.target(of: .wordForward(big: false), from: 0, in: text), 5)
         XCTAssertEqual(VimMotions.target(of: .wordEnd(big: false), from: 0, in: text), 3)
     }
+
+    // Lines start at 0 "one", 4 "two", 8 (blank), 9 "  three", 17 "four",
+    // 22 (blank), 23 "five"; length 27.
+    private let paragraphs = "one\ntwo\n\n  three\nfour\n\nfive"
+
+    func testDocumentStartEndAndLineNumbers() {
+        XCTAssertEqual(VimMotions.target(of: .documentStart, from: 20, in: paragraphs), 0)
+        XCTAssertEqual(VimMotions.target(of: .documentEnd, from: 0, in: paragraphs), 23, "G → first non-blank of the last line")
+        XCTAssertEqual(VimMotions.target(of: .line(4), from: 0, in: paragraphs), 11, "4G → first non-blank of line 4")
+        XCTAssertEqual(VimMotions.target(of: .line(99), from: 0, in: paragraphs), 23, "past the end → last line")
+    }
+
+    func testParagraphMotionsStopOnEmptyLines() {
+        XCTAssertEqual(VimMotions.target(of: .paragraphForward, from: 0, in: paragraphs), 8)
+        XCTAssertEqual(VimMotions.target(of: .paragraphForward, from: 8, in: paragraphs), 22, "from an empty line, past the next paragraph")
+        XCTAssertEqual(VimMotions.target(of: .paragraphForward, from: 24, in: paragraphs), 27, "no more → past the end")
+        XCTAssertEqual(VimMotions.target(of: .paragraphBackward, from: 26, in: paragraphs), 22)
+        XCTAssertEqual(VimMotions.target(of: .paragraphBackward, from: 23, in: paragraphs), 22, "same line as above → same target")
+        XCTAssertEqual(VimMotions.target(of: .paragraphBackward, from: 5, in: paragraphs), 0, "first paragraph → document start")
+        XCTAssertEqual(VimMotions.target(of: .paragraphForward, from: 0, in: paragraphs, count: 2), 22)
+    }
+
+    func testFindWithinTheLine() {
+        let line = "a-b-c-d\ne-f"
+        XCTAssertEqual(VimMotions.target(of: .find("-", forward: true, till: false), from: 0, in: line), 1)
+        XCTAssertEqual(VimMotions.target(of: .find("-", forward: true, till: false), from: 0, in: line, count: 3), 5)
+        XCTAssertNil(VimMotions.target(of: .find("-", forward: true, till: true), from: 0, in: line), "t to an adjacent char is no movement")
+        XCTAssertEqual(VimMotions.target(of: .find("c", forward: true, till: true), from: 0, in: line), 3)
+        XCTAssertEqual(VimMotions.target(of: .find("a", forward: false, till: false), from: 6, in: line), 0)
+        XCTAssertEqual(VimMotions.target(of: .find("a", forward: false, till: true), from: 6, in: line), 1)
+        XCTAssertNil(VimMotions.target(of: .find("e", forward: true, till: false), from: 0, in: line), "does not cross lines")
+        XCTAssertNil(VimMotions.target(of: .find("z", forward: true, till: false), from: 0, in: line))
+    }
 }
