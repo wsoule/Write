@@ -139,6 +139,20 @@ final class VimMotionsTests: XCTestCase {
                        VimOperandRange(range: NSRange(location: 4, length: 3), linewise: false))
     }
 
+    func testCountedWordForwardClampsToTheLastWordActuallyCrossedNotTheStartLine() {
+        // d3w from "foo": w hops to "bar" (crossing a newline), then to
+        // "baz" (crossing another), then to "qux" — the third hop stays on
+        // "baz qux"'s own line, so nothing should clamp it back to the
+        // first line's end.
+        let text = "foo\nbar\nbaz qux"
+        XCTAssertEqual(VimMotions.operandRange(of: .wordForward(big: false), from: 0, in: text, count: 3),
+                       VimOperandRange(range: NSRange(location: 0, length: 12), linewise: false))
+        // d2w does still clamp here: the second (and last) hop, "bar" →
+        // "baz", crosses a newline right at "bar"'s own line end.
+        XCTAssertEqual(VimMotions.operandRange(of: .wordForward(big: false), from: 0, in: text, count: 2),
+                       VimOperandRange(range: NSRange(location: 0, length: 7), linewise: false))
+    }
+
     func testFailedMotionGivesNoRange() {
         XCTAssertNil(VimMotions.operandRange(of: .left, from: 0, in: "abc"))
         XCTAssertNil(VimMotions.operandRange(of: .find("z", forward: true, till: false), from: 0, in: "abc"))

@@ -167,10 +167,20 @@ public enum VimMotions {
                 // F and T are exclusive.
                 return VimOperandRange(range: NSRange(location: target, length: p - target), linewise: false)
             }
-            if case .wordForward = motion, target > lineEnd(of: p, in: t) {
-                // dw on the last word of a line stops at the line, never
-                // the newline.
-                target = lineEnd(of: p, in: t)
+            if case .wordForward(let big) = motion {
+                // dw on the last word of a line stops at the line, never the
+                // newline — but "last word" is vim's, the last one actually
+                // crossed by the count, not the line the motion started on.
+                // Find where the final wordForwardOnce hop began and clamp
+                // against that hop's own line, so a dNw that crosses several
+                // lines before landing mid-line (not line-final) isn't cut
+                // short at the *first* line it crossed.
+                let n = max(1, min(count, 10_000))
+                let lastHopStart = positionBeforeLastStep(n, from: p) { wordForwardOnce(from: $0, in: t, big: big) }
+                let lastHopLineEnd = lineEnd(of: lastHopStart, in: t)
+                if target > lastHopLineEnd {
+                    target = lastHopLineEnd
+                }
             }
             if case .lineEnd = motion, lineIsEmpty(containing: target, in: t) {
                 return VimOperandRange(range: NSRange(location: p, length: 0), linewise: false)
@@ -277,6 +287,21 @@ public enum VimMotions {
             moved = true
         }
         return moved ? position : nil
+    }
+
+    /// Where a `count`-repeated motion was standing right before its last
+    /// successful hop (i.e. the hop that produced its final target). Equal
+    /// to `p` itself when only one hop succeeds, which is what a plain,
+    /// uncounted motion needs.
+    static func positionBeforeLastStep(_ count: Int, from p: Int, _ step: (Int) -> Int?) -> Int {
+        var position = p
+        var previous = p
+        for _ in 0..<count {
+            guard let next = step(position) else { break }
+            previous = position
+            position = next
+        }
+        return previous
     }
 
     // MARK: - Lines by number, paragraphs, find
