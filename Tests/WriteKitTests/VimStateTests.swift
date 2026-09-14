@@ -71,6 +71,17 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(run("gQ", text: "abc", caret: 0).1, [.beep], "g followed by nonsense")
     }
 
+    /// Esc while a `g`/`f`/`F`/`t`/`T` prefix awaits its second key is the
+    /// same "clear pending state, no beep" case as Esc after an operator —
+    /// it is a recognised key, not the unrecognised-key-beeps case.
+    func testEscapeDuringAPendingPrefixIsSilent() {
+        let (state, commands) = run("f" + esc, text: "abc", caret: 0)
+        XCTAssertEqual(state.pendingText, "")
+        XCTAssertTrue(commands.isEmpty)
+        XCTAssertTrue(run("g" + esc, text: "abc", caret: 0).1.isEmpty)
+        XCTAssertTrue(run("t" + esc, text: "abc", caret: 0).1.isEmpty)
+    }
+
     func testAMotionThatCannotMoveDoesNothing() {
         XCTAssertTrue(run("h", text: "abc", caret: 0).1.isEmpty)
         XCTAssertTrue(run("l", text: "abc", caret: 2).1.isEmpty)

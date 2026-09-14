@@ -139,6 +139,13 @@ extension VimState {
 
         if let prefix {
             self.prefix = nil
+            // Esc backs out of an in-progress prefix silently — it is a
+            // recognised key (spec: "Esc ... clears any pending count,
+            // operator or prefix"), not the unrecognised-key case below.
+            if key == .escape {
+                clearPending()
+                return []
+            }
             guard case .char(let c) = key else { return fail() }
             switch prefix {
             case .g:
