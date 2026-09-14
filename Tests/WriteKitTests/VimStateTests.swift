@@ -19,7 +19,24 @@ final class VimStateTests: XCTestCase {
             state = next
             commands += produced
             for command in produced {
-                if case .moveCaret(let to) = command { caret = to }
+                switch command {
+                case .moveCaret(let to):
+                    caret = to
+                case .moveDisplayLines(let delta):
+                    // The reducer delegates real display-line movement to
+                    // the text view's layout, which this pure-string harness
+                    // doesn't have. Every fixture line here is short enough
+                    // to never wrap, so a logical-line jump — the same
+                    // arithmetic an operator's dj/dk already uses in
+                    // VimMotions.operandRange — stands in for it, close
+                    // enough to keep a visual selection (e.g. Vjd) advancing
+                    // through further keys in the same run.
+                    let t = text as NSString
+                    let line = max(1, VimMotions.lineNumber(of: caret, in: t) + delta)
+                    caret = VimMotions.startOfLine(number: line, in: t)
+                default:
+                    break
+                }
             }
         }
         return (state, commands)
@@ -262,5 +279,49 @@ final class VimStateTests: XCTestCase {
             .insertText("hi"), .smartReturn(after: true), .insertText("hi"),
             .setMode(.normal),
         ])
+    }
+
+    func testVisualModeExtendsASelectionWithMotions() {
+        let (state, commands) = run("vw", text: "foo bar baz", caret: 0)
+        XCTAssertEqual(state.mode, .visual)
+        XCTAssertEqual(commands, [.setMode(.visual), .select(NSRange(location: 0, length: 1)),
+                                  .moveCaret(to: 4), .select(NSRange(location: 0, length: 5))])
+        XCTAssertEqual(run("ve", text: "foo bar", caret: 0).1.last, .select(NSRange(location: 0, length: 3)))
+        XCTAssertEqual(run("vb", text: "foo bar", caret: 5).1.last, .select(NSRange(location: 4, length: 2)), "backwards from the anchor")
+    }
+
+    func testVisualOperatorsActOnTheSelection() {
+        let (state, commands) = run("vwd", text: "foo bar baz", caret: 0)
+        XCTAssertEqual(state.mode, .normal)
+        XCTAssertEqual(commands.last, .replace(NSRange(location: 0, length: 5), with: "", caretAt: 0))
+        XCTAssertEqual(state.register, VimRegister(text: "foo b", linewise: false))
+        XCTAssertEqual(run("vwy", text: "foo bar", caret: 0).1.last, .moveCaret(to: 0))
+        XCTAssertEqual(run("vwc", text: "foo bar", caret: 0).1.suffix(2),
+                       [.replace(NSRange(location: 0, length: 5), with: "", caretAt: 0), .setMode(.insert)])
+        XCTAssertEqual(run("vx", text: "abc", caret: 1).1.last, .replace(NSRange(location: 1, length: 1), with: "", caretAt: 1))
+    }
+
+    func testVisualLineSelectsWholeLines() {
+        let (state, commands) = run("V", text: "one\ntwo\nthree", caret: 5)
+        XCTAssertEqual(state.mode, .visualLine)
+        XCTAssertEqual(commands, [.setMode(.visualLine), .select(NSRange(location: 4, length: 4))])
+        XCTAssertEqual(run("Vjd", text: "one\ntwo\nthree", caret: 0).1.last,
+                       .replace(NSRange(location: 0, length: 8), with: "", caretAt: 0))
+        XCTAssertEqual(run("Vjd", text: "one\ntwo\nthree", caret: 0).0.register, VimRegister(text: "one\ntwo", linewise: true))
+    }
+
+    func testVisualEscapeAndSwap() {
+        let (state, commands) = run("vw" + esc, text: "foo bar", caret: 0)
+        XCTAssertEqual(state.mode, .normal)
+        XCTAssertEqual(commands.last, .setMode(.normal))
+        XCTAssertEqual(run("vwo", text: "foo bar", caret: 0).1.last, .select(NSRange(location: 0, length: 5)), "o swaps anchor and caret")
+        XCTAssertEqual(run("vwo", text: "foo bar", caret: 0).0.visualAnchor, 4)
+    }
+
+    func testVisualPutReplacesTheSelection() {
+        var state = VimState()
+        state.register = VimRegister(text: "Z", linewise: false)
+        XCTAssertEqual(run("vlp", text: "abc", caret: 0, from: state).1.last,
+                       .replace(NSRange(location: 0, length: 2), with: "Z", caretAt: 0))
     }
 }

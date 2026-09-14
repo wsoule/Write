@@ -129,7 +129,7 @@ extension VimState {
         case .insert:
             commands = next.reduceInsert(key, context: context)
         case .visual, .visualLine:
-            commands = []   // Task 8
+            commands = next.reduceVisual(key, context: context)
         }
         return (next, commands)
     }
@@ -138,26 +138,7 @@ extension VimState {
 
     mutating func reduceNormal(_ key: VimKey, context: VimContext) -> [VimCommand] {
         pendingKeys.append(key)
-
-        if let prefix {
-            self.prefix = nil
-            // Esc backs out of an in-progress prefix silently — it is a
-            // recognised key (spec: "Esc ... clears any pending count,
-            // operator or prefix"), not the unrecognised-key case below.
-            if key == .escape {
-                clearPending()
-                return []
-            }
-            guard case .char(let c) = key else { return fail() }
-            switch prefix {
-            case .g:
-                guard c == "g" else { return fail() }
-                return motion(hasExplicitCount ? .line(effectiveCount) : .documentStart, context: context)
-            case .find(let forward, let till):
-                lastFind = VimFind(character: c, forward: forward, till: till)
-                return motion(.find(c, forward: forward, till: till), context: context)
-            }
-        }
+        if let commands = resolvePrefix(key, context: context) { return commands }
 
         switch key {
         case .escape:
@@ -174,6 +155,32 @@ extension VimState {
             return motion(.left, context: context)
         case .control:
             return fail()
+        }
+    }
+
+    /// Resolves a pending `g`/`f`/`F`/`t`/`T` prefix's second key. Nil means
+    /// no prefix is pending, so the caller proceeds to its own key handling
+    /// — shared by normal and visual mode (`reduceNormal`, `reduceVisual`)
+    /// so `vgg` and `vfx` behave the same as their normal-mode counterparts,
+    /// Esc included.
+    private mutating func resolvePrefix(_ key: VimKey, context: VimContext) -> [VimCommand]? {
+        guard let prefix else { return nil }
+        self.prefix = nil
+        // Esc backs out of an in-progress prefix silently — it is a
+        // recognised key (spec: "Esc ... clears any pending count,
+        // operator or prefix"), not the unrecognised-key case below.
+        if key == .escape {
+            clearPending()
+            return []
+        }
+        guard case .char(let c) = key else { return fail() }
+        switch prefix {
+        case .g:
+            guard c == "g" else { return fail() }
+            return motion(hasExplicitCount ? .line(effectiveCount) : .documentStart, context: context)
+        case .find(let forward, let till):
+            lastFind = VimFind(character: c, forward: forward, till: till)
+            return motion(.find(c, forward: forward, till: till), context: context)
         }
     }
 
@@ -218,6 +225,12 @@ extension VimState {
         case "i", "a", "I", "A", "o", "O":
             guard pendingOperator == nil else { return fail() }
             return enterInsert(with: c, context: context)
+        case "v", "V":
+            guard pendingOperator == nil else { return fail() }
+            clearPending()
+            mode = c == "v" ? .visual : .visualLine
+            visualAnchor = context.caret
+            return [.setMode(mode), selection(caret: context.caret, context: context)]
         case ".":
             guard pendingOperator == nil else { return fail() }
             return repeatLastChange(context: context)
@@ -399,6 +412,111 @@ extension VimState {
     mutating func fail() -> [VimCommand] {
         clearPending()
         return [.beep]
+    }
+
+    // MARK: - Visual mode
+
+    /// The selection from the anchor to `caret`, inclusive of the caret's
+    /// character; whole lines in visual-line mode.
+    private func selection(caret: Int, context: VimContext) -> VimCommand {
+        .select(visualRange(caret: caret, context: context).range)
+    }
+
+    private func visualRange(caret: Int, context: VimContext) -> VimOperandRange {
+        let anchor = visualAnchor ?? caret
+        if mode == .visualLine {
+            return VimMotions.linesRange(from: anchor, to: caret, in: context.text)
+        }
+        let length = (context.text as NSString).length
+        let lo = min(anchor, caret)
+        let hi = min(max(anchor, caret) + 1, length)
+        return VimOperandRange(range: NSRange(location: lo, length: hi - lo), linewise: false)
+    }
+
+    mutating func reduceVisual(_ key: VimKey, context: VimContext) -> [VimCommand] {
+        pendingKeys.append(key)
+        // A pending g/f/F/t/T prefix claims the next key first, in visual
+        // mode exactly as in normal mode — otherwise the "x" in "vfx" would
+        // be read as the delete-character command below instead of the find
+        // target.
+        if let commands = resolvePrefix(key, context: context) {
+            return followMoves(commands, context: context)
+        }
+        switch key {
+        case .escape:
+            return leaveVisual(commands: [])
+        case .char(let c):
+            if let digit = c.wholeNumberValue, c.isASCII, digit != 0 || count != nil {
+                count = min(10_000, (count ?? 0) * 10 + digit)
+                return []
+            }
+            switch c {
+            case "d", "x", "y", "c":
+                let operand = visualRange(caret: context.caret, context: context)
+                let op: Character = c == "x" ? "d" : c
+                pendingOperator = nil
+                let commands = apply(op, to: operand, context: context)
+                let goesToInsert = op == "c"
+                return leaveVisual(commands: commands, keepInsert: goesToInsert)
+            case "p":
+                let operand = visualRange(caret: context.caret, context: context)
+                clearPending()
+                guard let register else { return leaveVisual(commands: []) }
+                lastChange = nil
+                let replacement = register.linewise ? register.text + "\n" : register.text
+                let commands = [VimCommand.replace(operand.range, with: replacement, caretAt: operand.range.location)]
+                return leaveVisual(commands: commands)
+            case "o":
+                guard let anchor = visualAnchor else { return [] }
+                visualAnchor = context.caret
+                clearPending()
+                return [.moveCaret(to: anchor), selection(caret: anchor, context: context)]
+            case "v":
+                return mode == .visual ? leaveVisual(commands: []) : switchVisual(to: .visual, context: context)
+            case "V":
+                return mode == .visualLine ? leaveVisual(commands: []) : switchVisual(to: .visualLine, context: context)
+            default:
+                break
+            }
+            // Anything else is a motion that extends the selection.
+            let before = self
+            let moves = reduceNormalCharacter(c, context: context)
+            // reduceNormalCharacter may have set a prefix (g, f); keep waiting.
+            if prefix != nil { return [] }
+            guard moves != [.beep] else { self = before; return [.beep] }
+            return followMoves(moves, context: context)
+        case .control(let c) where c == "r":
+            return [.redo]
+        default:
+            return [.beep]
+        }
+    }
+
+    private mutating func switchVisual(to newMode: VimMode, context: VimContext) -> [VimCommand] {
+        mode = newMode
+        return [.setMode(newMode), selection(caret: context.caret, context: context)]
+    }
+
+    private mutating func leaveVisual(commands: [VimCommand], keepInsert: Bool = false) -> [VimCommand] {
+        visualAnchor = nil
+        if !keepInsert {
+            mode = .normal
+            clearPending()
+            return [.setMode(.normal)] + commands
+        }
+        return commands
+    }
+
+    /// After a motion in visual mode: a plain caret move becomes a move plus
+    /// the new selection; display-line moves are re-selected by the
+    /// controller once it knows where the caret landed.
+    private func followMoves(_ moves: [VimCommand], context: VimContext) -> [VimCommand] {
+        moves.flatMap { move -> [VimCommand] in
+            if case .moveCaret(let to) = move {
+                return [move, selection(caret: to, context: context)]
+            }
+            return [move]
+        }
     }
 
     // MARK: - Insert mode
