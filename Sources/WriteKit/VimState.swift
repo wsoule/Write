@@ -431,7 +431,7 @@ extension VimState {
         "0", "^", "$", "{", "}", "G", "g", "f", "F", "t", "T", ";", ",",
     ]
 
-    private func visualRange(caret: Int, context: VimContext) -> VimOperandRange {
+    func visualRange(caret: Int, context: VimContext) -> VimOperandRange {
         let anchor = visualAnchor ?? caret
         if mode == .visualLine {
             return VimMotions.linesRange(from: anchor, to: caret, in: context.text)
@@ -671,5 +671,14 @@ extension VimState {
     private func entryCharacter(_ key: VimKey) -> Character {
         if case .char(let c) = key { return c }
         return "i"
+    }
+}
+
+extension VimState {
+    /// The visual selection for a caret that moved outside the reducer
+    /// (display-line moves are made by the text view).
+    public func visualSelection(caret: Int, text: String) -> NSRange? {
+        guard mode == .visual || mode == .visualLine else { return nil }
+        return visualRange(caret: caret, context: VimContext(text: text, caret: caret)).range
     }
 }

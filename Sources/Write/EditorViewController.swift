@@ -29,6 +29,7 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, FindBarD
         layoutManager.addTextContainer(container)
         textView = MarkdownTextView(frame: .zero, textContainer: container)
         textView.highlighter = document.highlighter
+        textView.vim = VimController(textView: textView)
 
         super.init(nibName: nil, bundle: nil)
     }

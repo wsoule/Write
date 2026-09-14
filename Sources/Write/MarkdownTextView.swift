@@ -10,6 +10,9 @@ import WriteKit
 final class MarkdownTextView: NSTextView {
     private static let placeholder = "# Start writing"
 
+    /// The modal layer. Set by the editor once the view exists.
+    var vim: VimController?
+
     // MARK: - Setup
 
     func configureForWriting(font: NSFont) {
@@ -42,6 +45,13 @@ final class MarkdownTextView: NSTextView {
 
     // MARK: - Editing behaviour
 
+    /// Keys go to vim first. An input method composing text keeps them,
+    /// including the Esc that cancels the composition.
+    override func keyDown(with event: NSEvent) {
+        if !hasMarkedText(), let vim, vim.handle(event) { return }
+        super.keyDown(with: event)
+    }
+
     override func insertNewline(_ sender: Any?) {
         guard !hasMarkedText() else {
             super.insertNewline(sender)
@@ -49,6 +59,13 @@ final class MarkdownTextView: NSTextView {
         }
         let softBreak = NSApp.currentEvent?.modifierFlags.contains(.shift) ?? false
         apply(SmartReturn.edit(in: string, selection: selectedRange(), softBreak: softBreak))
+    }
+
+    /// Return as vim's `o` and `O` press it. Not `insertNewline`, which reads
+    /// the shift key off the current event: `O` is typed with shift held,
+    /// and would come out as a soft break.
+    func insertSmartReturn() {
+        apply(SmartReturn.edit(in: string, selection: selectedRange(), softBreak: false))
     }
 
     override func insertLineBreak(_ sender: Any?) {
