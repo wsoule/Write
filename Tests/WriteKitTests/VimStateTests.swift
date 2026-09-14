@@ -172,4 +172,50 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(run("du", text: "abc", caret: 0).1, [.beep])
         XCTAssertEqual(run("dx", text: "abc", caret: 0).0.pendingOperator, nil, "the operator is cleared, not left pending")
     }
+
+    func testInsertEntryCommands() {
+        XCTAssertEqual(run("i", text: "abc", caret: 1).1, [.setMode(.insert)])
+        XCTAssertEqual(run("a", text: "abc", caret: 1).1, [.moveCaret(to: 2), .setMode(.insert)])
+        XCTAssertEqual(run("a", text: "abc", caret: 2).1, [.moveCaret(to: 3), .setMode(.insert)], "a on the last char goes past it")
+        XCTAssertEqual(run("I", text: "  abc", caret: 4).1, [.moveCaret(to: 2), .setMode(.insert)])
+        XCTAssertEqual(run("A", text: "abc\nd", caret: 0).1, [.moveCaret(to: 3), .setMode(.insert)])
+        XCTAssertEqual(run("o", text: "abc", caret: 0).1, [.moveCaret(to: 3), .smartReturn(after: true), .setMode(.insert)])
+        XCTAssertEqual(run("O", text: "abc", caret: 1).1, [.moveCaret(to: 0), .smartReturn(after: false), .setMode(.insert)])
+        XCTAssertEqual(run("di", text: "abc", caret: 0).1, [.beep], "no operator before an insert command")
+    }
+
+    func testEscapeLeavesInsertAndStepsBack() {
+        let (state, commands) = run("i" + esc, text: "abc", caret: 2)
+        XCTAssertEqual(state.mode, .normal)
+        XCTAssertEqual(commands, [.setMode(.insert), .setMode(.normal), .moveCaret(to: 1)])
+        XCTAssertEqual(run("i" + esc, text: "abc", caret: 0).1, [.setMode(.insert), .setMode(.normal)], "not at a line start")
+        XCTAssertEqual(run("i" + esc, text: "abc", caret: 3).1, [.setMode(.insert), .setMode(.normal), .moveCaret(to: 2)], "from past the end onto the last char")
+    }
+
+    func testTypedTextIsRecordedForRepeat() {
+        let (state, _) = run("ihey" + esc, text: "", caret: 0)
+        XCTAssertEqual(state.lastChange, .insert(entry: .char("i"), text: "hey", count: nil))
+        let (_, replay) = run(".", text: "abc", caret: 1, from: state)
+        XCTAssertEqual(replay, [.setMode(.insert), .insertText("hey"), .setMode(.normal), .moveCaret(to: 3)])
+    }
+
+    func testCountedInsertRepeatsTheText() {
+        let (_, commands) = run("3ihi" + esc, text: "", caret: 0)
+        XCTAssertEqual(commands, [.setMode(.insert), .insertText("hihi"), .setMode(.normal)])
+    }
+
+    func testRepeatReplaysOperatorsWithTheirCount() {
+        let (state, _) = run("d2w", text: "a b c d", caret: 0)
+        XCTAssertEqual(run(".", text: "c d e f", caret: 0, from: state).1,
+                       [.replace(NSRange(location: 0, length: 4), with: "", caretAt: 0)])
+        XCTAssertEqual(run("3.", text: "a b c d e f", caret: 0, from: state).1,
+                       [.replace(NSRange(location: 0, length: 6), with: "", caretAt: 0)], "a new count replaces the old one")
+        XCTAssertTrue(run(".", text: "abc", caret: 0).1.isEmpty, "nothing to repeat")
+    }
+
+    func testUndoAndRedo() {
+        XCTAssertEqual(run("u", text: "abc", caret: 0).1, [.undo])
+        let (_, commands) = VimState.reduce(VimState(), key: .control("r"), context: VimContext(text: "abc", caret: 0))
+        XCTAssertEqual(commands, [.redo])
+    }
 }

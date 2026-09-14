@@ -126,8 +126,10 @@ extension VimState {
         switch state.mode {
         case .normal:
             commands = next.reduceNormal(key, context: context)
-        case .insert, .visual, .visualLine:
-            commands = []   // Tasks 7 and 8
+        case .insert:
+            commands = next.reduceInsert(key, context: context)
+        case .visual, .visualLine:
+            commands = []   // Task 8
         }
         return (next, commands)
     }
@@ -207,6 +209,11 @@ extension VimState {
             if pendingOperator != nil { return fail() }
             clearPending()
             return [.undo]
+        case "i", "a", "I", "A", "o", "O":
+            guard pendingOperator == nil else { return fail() }
+            return enterInsert(with: c, context: context)
+        case ".":
+            return repeatLastChange(context: context)
         default:
             break
         }
@@ -385,5 +392,125 @@ extension VimState {
     mutating func fail() -> [VimCommand] {
         clearPending()
         return [.beep]
+    }
+
+    // MARK: - Insert mode
+
+    private mutating func enterInsert(with c: Character, context: VimContext) -> [VimCommand] {
+        let count = hasExplicitCount ? effectiveCount : nil
+        clearPending()
+        insertEntry = .char(c)
+        insertCount = count
+        insertedText = ""
+        mode = .insert
+
+        let text = context.text
+        let caret = context.caret
+        switch c {
+        case "i": return [.setMode(.insert)]
+        case "a":
+            let end = VimMotions.lineEnd(of: caret, in: text)
+            return [.moveCaret(to: min(caret + 1, end)), .setMode(.insert)]
+        case "I": return [.moveCaret(to: VimMotions.firstNonBlank(ofLineAt: caret, in: text)), .setMode(.insert)]
+        case "A": return [.moveCaret(to: VimMotions.lineEnd(of: caret, in: text)), .setMode(.insert)]
+        case "o": return [.moveCaret(to: VimMotions.lineEnd(of: caret, in: text)), .smartReturn(after: true), .setMode(.insert)]
+        default:  return [.moveCaret(to: VimMotions.lineStart(of: caret, in: text)), .smartReturn(after: false), .setMode(.insert)]
+        }
+    }
+
+    mutating func reduceInsert(_ key: VimKey, context: VimContext) -> [VimCommand] {
+        switch key {
+        case .escape:
+            return leaveInsert(context: context)
+        case .char(let c):
+            insertedText?.append(c)
+        case .returnKey:
+            insertedText?.append("\n")
+        case .backspace:
+            if let text = insertedText, !text.isEmpty {
+                insertedText?.removeLast()
+            } else {
+                insertedText = nil
+            }
+        case .control:
+            // Anything else escapes the reducer's model of "what got typed";
+            // give up on replaying this session rather than replay garbage.
+            insertedText = nil
+        }
+        return []
+    }
+
+    private mutating func leaveInsert(context: VimContext) -> [VimCommand] {
+        var commands: [VimCommand] = [.setMode(.normal)]
+        if let text = insertedText, let count = insertCount, count > 1, !text.isEmpty {
+            commands.insert(.insertText(String(repeating: text, count: count - 1)), at: 0)
+        }
+        if let entry = insertEntry, let text = insertedText, !text.isEmpty {
+            lastChange = .insert(entry: entry, text: text, count: insertCount)
+        }
+        mode = .normal
+        insertEntry = nil
+        insertCount = nil
+        insertedText = ""
+
+        // Vim steps back onto the last typed character.
+        let caret = context.caret
+        let start = VimMotions.lineStart(of: caret, in: context.text)
+        if caret > start {
+            commands.append(.moveCaret(to: VimMotions.clampToLine(caret - 1, in: context.text)))
+        }
+        return commands
+    }
+
+    // MARK: - Repeat
+
+    private mutating func repeatLastChange(context: VimContext) -> [VimCommand] {
+        let newCount = hasExplicitCount ? effectiveCount : nil
+        clearPending()
+        guard let change = lastChange else { return [] }
+        switch change {
+        case .keys(let keys, let count):
+            let digits = (newCount ?? count).map { Array(String($0)).map { VimKey.char($0) } } ?? []
+            var replay = self
+            replay.clearPending()
+            var commands: [VimCommand] = []
+            for key in digits + keys.filter({ !$0.isDigit }) {
+                commands += replay.reduceNormal(key, context: context)
+            }
+            replay.lastChange = change
+            self = replay
+            return commands
+        case .insert(let entry, let text, let count):
+            let entryChar = entryCharacter(entry)
+            var commands = enterInsert(with: entryChar, context: context)
+            let times = newCount ?? count ?? 1
+            commands.append(.insertText(String(repeating: text, count: times)))
+            commands.append(.setMode(.normal))
+            mode = .normal
+            insertEntry = nil
+            insertedText = ""
+            lastChange = change
+            // o/O land after a SmartReturn pushes the text onto a line the
+            // controller creates, so the caret math below (right for i/a,
+            // which insert at the caret in place) does not apply to them;
+            // the controller's post-batch clamp positions the caret instead.
+            if entryChar != "o" && entryChar != "O" {
+                let landing = context.caret + (text as NSString).length * times
+                commands.append(.moveCaret(to: max(0, landing - 1)))
+            }
+            return commands
+        }
+    }
+
+    private func entryCharacter(_ key: VimKey) -> Character {
+        if case .char(let c) = key { return c }
+        return "i"
+    }
+}
+
+extension VimKey {
+    var isDigit: Bool {
+        if case .char(let c) = self { return c.isASCII && c.isNumber }
+        return false
     }
 }
