@@ -185,12 +185,29 @@ final class MarkdownTextView: NSTextView {
         return LinkURL.normalized(text)
     }
 
-    // MARK: - Caret height
+    // MARK: - Caret
 
     /// The 1.4 line height leaves air above every line, and the stock caret
     /// stretches through all of it. Trim it to the glyphs it sits beside.
+    ///
+    /// Outside insert mode the caret is vim's: a block one character cell
+    /// wide over the character it sits on, translucent so the glyph stays
+    /// readable.
     override func drawInsertionPoint(in rect: NSRect, color: NSColor, turnedOn flag: Bool) {
-        super.drawInsertionPoint(in: glyphAlignedCaret(rect), color: color, turnedOn: flag)
+        let caret = glyphAlignedCaret(rect)
+        guard vim?.showsBlockCaret == true, let font = fontAtInsertionPoint() else {
+            super.drawInsertionPoint(in: caret, color: color, turnedOn: flag)
+            return
+        }
+        let block = NSRect(x: caret.minX, y: caret.minY,
+                           width: Fonts.characterWidth(of: font), height: caret.height)
+        if flag {
+            color.withAlphaComponent(0.45).setFill()
+            block.fill()
+        } else {
+            // Redraw the glyph under the block rather than blanking it.
+            setNeedsDisplay(block.insetBy(dx: -1, dy: -1))
+        }
     }
 
     private func glyphAlignedCaret(_ rect: NSRect) -> NSRect {

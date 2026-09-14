@@ -202,4 +202,25 @@ final class VimControllerTests: XCTestCase {
                                      characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)!
         XCTAssertFalse(textView.vim!.handle(event))
     }
+
+    func testFooterShowsTheModeAndPendingKeys() {
+        let footer = Self.findFooter(in: window.contentViewController!.view)!
+        XCTAssertEqual(footer.mode, "NORMAL")
+        type("i")
+        XCTAssertEqual(footer.mode, "INSERT")
+        type("\u{1B}d2")
+        XCTAssertEqual(footer.mode, "NORMAL d2")
+        type("\u{1B}v")
+        XCTAssertEqual(footer.mode, "VISUAL")
+    }
+
+    private static func findFooter(in view: NSView) -> FooterView? {
+        (view as? FooterView) ?? view.subviews.lazy.compactMap { findFooter(in: $0) }.first
+    }
+
+    func testCaretIsABlockOutsideInsertMode() {
+        XCTAssertTrue(textView.vim!.showsBlockCaret)
+        type("i")
+        XCTAssertFalse(textView.vim!.showsBlockCaret)
+    }
 }

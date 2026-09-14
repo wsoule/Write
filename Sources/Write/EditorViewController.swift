@@ -32,6 +32,12 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, FindBarD
         textView.vim = VimController(textView: textView)
 
         super.init(nibName: nil, bundle: nil)
+
+        textView.vim?.onModeChange = { [weak self] in
+            guard let self else { return }
+            self.footer.mode = self.textView.vim?.modeText ?? ""
+        }
+        footer.mode = textView.vim?.modeText ?? ""
     }
 
     required init?(coder: NSCoder) {

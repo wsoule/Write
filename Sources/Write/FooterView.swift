@@ -1,16 +1,22 @@
 import AppKit
 
-/// The quiet strip along the bottom: save and open, whatever the document last
-/// had to say, and the word count.
+/// The quiet strip along the bottom: save and open, the vim mode, whatever
+/// the document last had to say, and the word count.
 final class FooterView: NSView {
     private let saveButton = FooterView.iconButton(symbol: "square.and.arrow.down",
                                                    tooltip: "Save")
     private let openButton = FooterView.iconButton(symbol: "folder", tooltip: "Open")
+    private let modeLabel = FooterView.label(alignment: .left)
     private let statusLabel = FooterView.label(alignment: .left)
     private let wordCountLabel = FooterView.label(alignment: .right)
 
     var onSave: (() -> Void)?
     var onOpen: (() -> Void)?
+
+    /// NORMAL, INSERT and friends, with any pending keys.
+    var mode: String = "" {
+        didSet { modeLabel.stringValue = mode }
+    }
 
     var status: String = "" {
         didSet { statusLabel.stringValue = status }
@@ -33,13 +39,15 @@ final class FooterView: NSView {
     private func setUp() {
         alphaValue = 0.6
         wordCountLabel.stringValue = "0 Words"
+        // The accent colour, so the mode reads as status rather than prose.
+        modeLabel.textColor = Palette.accent
 
         saveButton.target = self
         saveButton.action = #selector(save)
         openButton.target = self
         openButton.action = #selector(open)
 
-        let stack = NSStackView(views: [saveButton, openButton, statusLabel])
+        let stack = NSStackView(views: [saveButton, openButton, modeLabel, statusLabel])
         stack.orientation = .horizontal
         stack.spacing = 10
         stack.alignment = .centerY
@@ -61,6 +69,7 @@ final class FooterView: NSView {
 
     func apply(fontSize: CGFloat) {
         let font = Fonts.interface(size: fontSize)
+        modeLabel.font = font
         statusLabel.font = font
         wordCountLabel.font = font
     }
