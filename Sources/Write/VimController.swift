@@ -53,6 +53,11 @@ final class VimController {
         let wasInsert = state.mode == .insert
         state = next
 
+        // Entering visual mode: the caret stays where it was, and once the
+        // `.select` lands the text view can no longer say where that is.
+        if state.mode == .visual || state.mode == .visualLine, visualCaret == nil {
+            visualCaret = context.caret
+        }
         if wasInsert, key != .escape {
             // Recorded for `.`; the text view does the typing.
             return false
@@ -101,8 +106,13 @@ final class VimController {
         case .replace(let range, let replacement, let caretAt):
             textView.apply(TextEdit(range: range, replacement: replacement,
                                     selection: NSRange(location: caretAt, length: 0)))
+            // An edit ends the selection; the reducer chose `caretAt` for
+            // the text as it now is, and the settle must not overrule it
+            // with where the caret was before.
+            visualCaret = nil
         case .insertText(let text):
             textView.insertText(text, replacementRange: textView.selectedRange())
+            visualCaret = nil
         case .smartReturn(let after):
             let start = textView.selectedRange().location
             textView.insertSmartReturn()

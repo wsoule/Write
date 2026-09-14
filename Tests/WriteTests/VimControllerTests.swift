@@ -108,6 +108,38 @@ final class VimControllerTests: XCTestCase {
         type("ia\rb\rc\u{1B}gg")
         type("Vjd")
         XCTAssertEqual(text, "b\n\nc", "V j takes the first paragraph and its blank line")
+        XCTAssertEqual(caret, 0, "on the line that moved up, not where the visual caret was")
+    }
+
+    func testVisualDeleteLeavesTheCaretWhereTheTextClosedUp() {
+        type("ihello world\u{1B}0")
+        type("vlld")
+        XCTAssertEqual(text, "lo world")
+        XCTAssertEqual(caret, 0)
+    }
+
+    /// The text view's selection starts at the anchor, so the controller has
+    /// to remember the caret from the moment visual mode begins, not only
+    /// once a motion moves it.
+    func testLeavingVisualLineKeepsTheCaret() {
+        type("ihello world\u{1B}0w")
+        XCTAssertEqual(caret, 6)
+        type("V\u{1B}")
+        XCTAssertEqual(textView.vim?.state.mode, .normal)
+        XCTAssertEqual(caret, 6, "not the start of the selected line")
+    }
+
+    func testSwitchingVisualLineToCharwiseSelectsTheCaret() {
+        type("ihello world\u{1B}0w")
+        type("Vv")
+        XCTAssertEqual(textView.vim?.state.mode, .visual)
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: 6, length: 1))
+    }
+
+    func testVisualLineVerticalMoveStartsFromTheCaretColumn() {
+        type("ihello\rworld\u{1B}ggll")
+        type("Vjj\u{1B}")
+        XCTAssertEqual(caret, 9, "column 2 of world, not column 0")
     }
 
     /// The text view runs to the document's edge when there is no line to
