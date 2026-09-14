@@ -218,4 +218,49 @@ final class VimStateTests: XCTestCase {
         let (_, commands) = VimState.reduce(VimState(), key: .control("r"), context: VimContext(text: "abc", caret: 0))
         XCTAssertEqual(commands, [.redo])
     }
+
+    /// Regression for a state-corruption bug: replaying a `.keys` change
+    /// used to filter the recorded keys by "looks like a digit" to drop a
+    /// leading count, which also dropped a find target that happens to be a
+    /// digit. That left `.` mid-command (operator pending, find prefix
+    /// awaiting a target) instead of finishing the delete.
+    func testDotReplayPreservesADigitFindTarget() {
+        let (state, delete) = run("df5", text: "a5b5c", caret: 0)
+        XCTAssertEqual(delete, [.replace(NSRange(location: 0, length: 2), with: "", caretAt: 0)])
+        let (replayed, commands) = run(".", text: "b5c", caret: 0, from: state)
+        XCTAssertEqual(commands, [.replace(NSRange(location: 0, length: 2), with: "", caretAt: 0)])
+        XCTAssertNil(replayed.pendingOperator, "the find target isn't mistaken for a stray count digit")
+        XCTAssertNil(replayed.prefix, "no dangling find prefix left to swallow the next keystroke")
+    }
+
+    /// `.` is a non-motion command like `u`/`x`/`p`: an operator awaiting its
+    /// motion beeps rather than silently discarding the operator and
+    /// replaying the unrelated last change.
+    func testOperatorPendingThenDotBeeps() {
+        let (state, _) = run("dw", text: "a b c", caret: 0)
+        XCTAssertEqual(run("d.", text: "a b c", caret: 0, from: state).1, [.beep])
+    }
+
+    /// `3ohi<Esc>` should open 3 separate lines each containing "hi" (vim's
+    /// list-continuation use of `o`), not paste "hihihi" onto one new line.
+    func testCountedOpenLineOpensASeparateLineEachTime() {
+        let (_, commands) = run("3ohi" + esc, text: "abc", caret: 0)
+        XCTAssertEqual(commands, [
+            .moveCaret(to: 3), .smartReturn(after: true), .setMode(.insert),
+            .smartReturn(after: true), .insertText("hi"),
+            .smartReturn(after: true), .insertText("hi"),
+            .setMode(.normal), .moveCaret(to: 2),
+        ])
+    }
+
+    /// The same per-line fix applies when `.` replays a counted `o`/`O`.
+    func testDotReplaysACountedOpenLineAsSeparateLines() {
+        let (state, _) = run("2ohi" + esc, text: "abc", caret: 0)
+        XCTAssertEqual(state.lastChange, .insert(entry: .char("o"), text: "hi", count: 2))
+        XCTAssertEqual(run(".", text: "xyz", caret: 0, from: state).1, [
+            .moveCaret(to: 3), .smartReturn(after: true), .setMode(.insert),
+            .insertText("hi"), .smartReturn(after: true), .insertText("hi"),
+            .setMode(.normal),
+        ])
+    }
 }

@@ -180,6 +180,12 @@ extension VimState {
     private mutating func reduceNormalCharacter(_ c: Character, context: VimContext) -> [VimCommand] {
         if let digit = c.wholeNumberValue, c.isASCII, digit != 0 || count != nil {
             count = min(10_000, (count ?? 0) * 10 + digit)
+            // A count digit isn't part of the command `.` replays -- it's
+            // regenerated from the repeat's own count. Drop it from the
+            // recording right here, rather than filtering pendingKeys by
+            // "looks like a digit" at replay time, which would also strip a
+            // find target that happens to be a digit (df5, dt2, ...).
+            if !pendingKeys.isEmpty { pendingKeys.removeLast() }
             return []
         }
 
@@ -213,6 +219,7 @@ extension VimState {
             guard pendingOperator == nil else { return fail() }
             return enterInsert(with: c, context: context)
         case ".":
+            guard pendingOperator == nil else { return fail() }
             return repeatLastChange(context: context)
         default:
             break
@@ -443,7 +450,20 @@ extension VimState {
     private mutating func leaveInsert(context: VimContext) -> [VimCommand] {
         var commands: [VimCommand] = [.setMode(.normal)]
         if let text = insertedText, let count = insertCount, count > 1, !text.isEmpty {
-            commands.insert(.insertText(String(repeating: text, count: count - 1)), at: 0)
+            let entryChar = insertEntry.map(entryCharacter)
+            if entryChar == "o" || entryChar == "O" {
+                // o/O opens one new line per repeat (a `3o` list continuation
+                // wants 3 lines), unlike i/a/I/A where the extra copies land
+                // on the single line already open.
+                var repeats: [VimCommand] = []
+                for _ in 1..<count {
+                    repeats.append(.smartReturn(after: true))
+                    repeats.append(.insertText(text))
+                }
+                commands.insert(contentsOf: repeats, at: 0)
+            } else {
+                commands.insert(.insertText(String(repeating: text, count: count - 1)), at: 0)
+            }
         }
         if let entry = insertEntry, let text = insertedText, !text.isEmpty {
             lastChange = .insert(entry: entry, text: text, count: insertCount)
@@ -474,7 +494,7 @@ extension VimState {
             var replay = self
             replay.clearPending()
             var commands: [VimCommand] = []
-            for key in digits + keys.filter({ !$0.isDigit }) {
+            for key in digits + keys {
                 commands += replay.reduceNormal(key, context: context)
             }
             replay.lastChange = change
@@ -484,7 +504,17 @@ extension VimState {
             let entryChar = entryCharacter(entry)
             var commands = enterInsert(with: entryChar, context: context)
             let times = newCount ?? count ?? 1
-            commands.append(.insertText(String(repeating: text, count: times)))
+            if entryChar == "o" || entryChar == "O" {
+                // Same reasoning as leaveInsert's counted o/O: each repeat
+                // is its own new line, not the text pasted onto itself.
+                commands.append(.insertText(text))
+                for _ in 1..<times {
+                    commands.append(.smartReturn(after: true))
+                    commands.append(.insertText(text))
+                }
+            } else {
+                commands.append(.insertText(String(repeating: text, count: times)))
+            }
             commands.append(.setMode(.normal))
             mode = .normal
             insertEntry = nil
@@ -505,12 +535,5 @@ extension VimState {
     private func entryCharacter(_ key: VimKey) -> Character {
         if case .char(let c) = key { return c }
         return "i"
-    }
-}
-
-extension VimKey {
-    var isDigit: Bool {
-        if case .char(let c) = self { return c.isASCII && c.isNumber }
-        return false
     }
 }
