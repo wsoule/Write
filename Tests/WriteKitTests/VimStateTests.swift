@@ -123,6 +123,8 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(run("yb", text: "foo bar", caret: 6).1, [.moveCaret(to: 4)])
         XCTAssertEqual(run("yy", text: "one\ntwo", caret: 5).0.register, VimRegister(text: "two", linewise: true))
         XCTAssertEqual(run("yy", text: "one\ntwo", caret: 5).1, [])
+        XCTAssertEqual(run("yk", text: "one\ntwo", caret: 5).0.register, VimRegister(text: "one\ntwo", linewise: true))
+        XCTAssertEqual(run("yk", text: "one\ntwo", caret: 5).1, [.moveCaret(to: 0)], "upward linewise yank: caret follows the range to its top line")
     }
 
     func testXDeletesUnderTheCaretAndXBeforeIt() {
@@ -157,5 +159,17 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(run("dq", text: "abc", caret: 0).1, [.beep])
         XCTAssertEqual(run("dc", text: "abc", caret: 0).1, [.beep])
         XCTAssertTrue(run("dl", text: "abc", caret: 2).1.isEmpty, "motion fails → operator cancelled quietly")
+    }
+
+    /// x/X/p/P/u are commands, not motions, so a pending operator can't
+    /// consume them: vim beeps and drops the operator rather than silently
+    /// running the unrelated command.
+    func testOperatorPendingThenXOrPOrUBeeps() {
+        XCTAssertEqual(run("dx", text: "abc", caret: 0).1, [.beep])
+        XCTAssertEqual(run("dX", text: "abc", caret: 2).1, [.beep])
+        XCTAssertEqual(run("dp", text: "abc", caret: 0).1, [.beep])
+        XCTAssertEqual(run("dP", text: "abc", caret: 0).1, [.beep])
+        XCTAssertEqual(run("du", text: "abc", caret: 0).1, [.beep])
+        XCTAssertEqual(run("dx", text: "abc", caret: 0).0.pendingOperator, nil, "the operator is cleared, not left pending")
     }
 }

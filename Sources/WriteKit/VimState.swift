@@ -192,14 +192,19 @@ extension VimState {
             count = nil
             return []
         case "x":
+            if pendingOperator != nil { return fail() }
             return deleteCharacters(forward: true, context: context)
         case "X":
+            if pendingOperator != nil { return fail() }
             return deleteCharacters(forward: false, context: context)
         case "p":
+            if pendingOperator != nil { return fail() }
             return put(after: true, context: context)
         case "P":
+            if pendingOperator != nil { return fail() }
             return put(after: false, context: context)
         case "u":
+            if pendingOperator != nil { return fail() }
             clearPending()
             return [.undo]
         default:
@@ -289,7 +294,26 @@ extension VimState {
 
         switch op {
         case "y":
-            let caret = operand.linewise ? context.caret : min(context.caret, range.location)
+            let caret: Int
+            if operand.linewise {
+                let caretLineStart = VimMotions.lineStart(of: context.caret, in: context.text)
+                // linesRange() steals the *preceding* newline instead of a
+                // trailing one when the range reaches an unterminated last
+                // line (so a delete never strands an empty line), which can
+                // leave `range.location` sitting one character before the
+                // range's true top line. Step past that swallowed newline
+                // before asking which line the range actually starts on.
+                var topLineStart = range.location
+                if range.upperBound == text.length, topLineStart > 0,
+                   text.character(at: topLineStart) == VimMotions.newline {
+                    topLineStart += 1
+                }
+                caret = topLineStart == caretLineStart
+                    ? context.caret
+                    : VimMotions.firstNonBlank(ofLineAt: topLineStart, in: context.text)
+            } else {
+                caret = min(context.caret, range.location)
+            }
             return caret == context.caret ? [] : [.moveCaret(to: caret)]
         case "c":
             lastChange = change
