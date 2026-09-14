@@ -86,4 +86,76 @@ final class VimStateTests: XCTestCase {
         XCTAssertTrue(run("h", text: "abc", caret: 0).1.isEmpty)
         XCTAssertTrue(run("l", text: "abc", caret: 2).1.isEmpty)
     }
+
+    func testDeleteWithAMotion() {
+        let (state, commands) = run("dw", text: "foo bar", caret: 0)
+        XCTAssertEqual(commands, [.replace(NSRange(location: 0, length: 4), with: "", caretAt: 0)])
+        XCTAssertEqual(state.register, VimRegister(text: "foo ", linewise: false))
+        XCTAssertEqual(run("d2w", text: "a b c d", caret: 0).1, [.replace(NSRange(location: 0, length: 4), with: "", caretAt: 0)])
+        XCTAssertEqual(run("2dw", text: "a b c d", caret: 0).1, [.replace(NSRange(location: 0, length: 4), with: "", caretAt: 0)])
+        XCTAssertEqual(run("2d2w", text: "a b c d e", caret: 0).1, [.replace(NSRange(location: 0, length: 8), with: "", caretAt: 0)])
+    }
+
+    func testDeleteLinesLandsOnTheFirstNonBlankOfWhatMovesUp() {
+        let (state, commands) = run("dd", text: "one\n  two\nthree", caret: 1)
+        XCTAssertEqual(commands, [.replace(NSRange(location: 0, length: 4), with: "", caretAt: 2)])
+        XCTAssertEqual(state.register, VimRegister(text: "one", linewise: true))
+        XCTAssertEqual(run("dd", text: "one\ntwo", caret: 5).1,
+                       [.replace(NSRange(location: 3, length: 4), with: "", caretAt: 0)], "last line: the caret clamps into what is left")
+        XCTAssertEqual(run("dj", text: "a\nb\nc", caret: 0).1, [.replace(NSRange(location: 0, length: 4), with: "", caretAt: 0)])
+        XCTAssertEqual(run("dk", text: "a\nb\nc", caret: 2).1, [.replace(NSRange(location: 0, length: 4), with: "", caretAt: 0)])
+    }
+
+    func testChangeDeletesThenEntersInsertAndTreatsCwLikeCe() {
+        XCTAssertEqual(run("cw", text: "foo bar", caret: 0).1,
+                       [.replace(NSRange(location: 0, length: 3), with: "", caretAt: 0), .setMode(.insert)])
+        XCTAssertEqual(run("cw", text: "foo  bar", caret: 3).1,
+                       [.replace(NSRange(location: 3, length: 2), with: "", caretAt: 3), .setMode(.insert)], "cw on blanks is a plain dw")
+        XCTAssertEqual(run("cc", text: "one\n  two\nthree", caret: 6).1,
+                       [.replace(NSRange(location: 4, length: 5), with: "", caretAt: 4), .setMode(.insert)], "cc empties the line, keeps it")
+        XCTAssertEqual(run("cw", text: "foo bar", caret: 0).0.mode, .insert)
+    }
+
+    func testYankMovesTheCaretToTheStartOfTheRangeOnly() {
+        let (state, commands) = run("yw", text: "foo bar", caret: 0)
+        XCTAssertEqual(commands, [])
+        XCTAssertEqual(state.register, VimRegister(text: "foo ", linewise: false))
+        XCTAssertEqual(run("yb", text: "foo bar", caret: 6).1, [.moveCaret(to: 4)])
+        XCTAssertEqual(run("yy", text: "one\ntwo", caret: 5).0.register, VimRegister(text: "two", linewise: true))
+        XCTAssertEqual(run("yy", text: "one\ntwo", caret: 5).1, [])
+    }
+
+    func testXDeletesUnderTheCaretAndXBeforeIt() {
+        XCTAssertEqual(run("x", text: "abc", caret: 2).1, [.replace(NSRange(location: 2, length: 1), with: "", caretAt: 1)], "x on the last char steps back")
+        XCTAssertEqual(run("3x", text: "abcdef", caret: 1).1, [.replace(NSRange(location: 1, length: 3), with: "", caretAt: 1)])
+        XCTAssertEqual(run("9x", text: "abc\nd", caret: 1).1, [.replace(NSRange(location: 1, length: 2), with: "", caretAt: 0)], "never past the line")
+        XCTAssertEqual(run("X", text: "abc", caret: 2).1, [.replace(NSRange(location: 1, length: 1), with: "", caretAt: 1)])
+        XCTAssertTrue(run("x", text: "a\n\nb", caret: 2).1.isEmpty, "empty line: nothing to delete")
+    }
+
+    func testPutCharwiseAndLinewise() {
+        var state = VimState()
+        state.register = VimRegister(text: "XY", linewise: false)
+        XCTAssertEqual(run("p", text: "abc", caret: 0, from: state).1,
+                       [.replace(NSRange(location: 1, length: 0), with: "XY", caretAt: 2)])
+        XCTAssertEqual(run("P", text: "abc", caret: 1, from: state).1,
+                       [.replace(NSRange(location: 1, length: 0), with: "XY", caretAt: 2)])
+        XCTAssertEqual(run("2p", text: "abc", caret: 0, from: state).1,
+                       [.replace(NSRange(location: 1, length: 0), with: "XYXY", caretAt: 4)])
+        XCTAssertEqual(run("p", text: "a\n\nb", caret: 2, from: state).1,
+                       [.replace(NSRange(location: 2, length: 0), with: "XY", caretAt: 3)], "on an empty line, at the caret")
+
+        state.register = VimRegister(text: "  new", linewise: true)
+        XCTAssertEqual(run("p", text: "one\ntwo", caret: 1, from: state).1,
+                       [.replace(NSRange(location: 3, length: 0), with: "\n  new", caretAt: 6)], "below, caret on first non-blank")
+        XCTAssertEqual(run("P", text: "one\ntwo", caret: 5, from: state).1,
+                       [.replace(NSRange(location: 4, length: 0), with: "  new\n", caretAt: 6)], "above")
+        XCTAssertTrue(run("p", text: "abc", caret: 0).1.isEmpty, "empty register")
+    }
+
+    func testOperatorPendingThenNonMotionBeeps() {
+        XCTAssertEqual(run("dq", text: "abc", caret: 0).1, [.beep])
+        XCTAssertEqual(run("dc", text: "abc", caret: 0).1, [.beep])
+        XCTAssertTrue(run("dl", text: "abc", caret: 2).1.isEmpty, "motion fails → operator cancelled quietly")
+    }
 }

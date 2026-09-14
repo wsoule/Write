@@ -182,6 +182,31 @@ extension VimState {
         }
 
         switch c {
+        case "d", "c", "y":
+            if pendingOperator == c {
+                return operateOnLines(c, context: context)
+            }
+            if pendingOperator != nil { return fail() }
+            pendingOperator = c
+            operatorCount = count
+            count = nil
+            return []
+        case "x":
+            return deleteCharacters(forward: true, context: context)
+        case "X":
+            return deleteCharacters(forward: false, context: context)
+        case "p":
+            return put(after: true, context: context)
+        case "P":
+            return put(after: false, context: context)
+        case "u":
+            clearPending()
+            return [.undo]
+        default:
+            break
+        }
+
+        switch c {
         case "h": return motion(.left, context: context)
         case "l": return motion(.right, context: context)
         case "j": return motion(.displayLineDown, context: context)
@@ -207,22 +232,31 @@ extension VimState {
             guard let find = lastFind else { return fail() }
             let forward = c == ";" ? find.forward : !find.forward
             return motion(.find(find.character, forward: forward, till: find.till), context: context)
-        case "d":
-            // Only the pending side of the operator: it waits for a motion
-            // without beeping. Applying it to a range is Task 6's job.
-            operatorCount = count
-            count = nil
-            pendingOperator = c
-            return []
         default:
             return fail()
         }
     }
 
-    /// Runs a motion: moves the caret in plain normal mode; Task 6 extends
-    /// this to apply a pending operator.
+    /// Runs a motion: applies a pending operator to its range, or else just
+    /// moves the caret in plain normal mode.
     mutating func motion(_ motion: VimMotion, context: VimContext) -> [VimCommand] {
         let count = effectiveCount
+        if let op = pendingOperator {
+            var effective = motion
+            // cw on a non-blank is ce: vim's oldest special case.
+            if op == "c", case .wordForward(let big) = motion,
+               context.caret < (context.text as NSString).length,
+               !VimMotions.isBlankOrNewline((context.text as NSString).character(at: context.caret)) {
+                effective = .wordEnd(big: big)
+            }
+            guard let operand = VimMotions.operandRange(of: effective, from: context.caret,
+                                                        in: context.text, count: count) else {
+                clearPending()
+                return []
+            }
+            return apply(op, to: operand, context: context)
+        }
+
         clearPending()
         switch motion {
         case .displayLineDown: return [.moveDisplayLines(count)]
@@ -233,6 +267,95 @@ extension VimState {
             }
             return [.moveCaret(to: VimMotions.clampToLine(target, in: context.text))]
         }
+    }
+
+    /// dd / cc / yy.
+    private mutating func operateOnLines(_ op: Character, context: VimContext) -> [VimCommand] {
+        let operand = VimMotions.lineRange(at: context.caret, in: context.text, count: effectiveCount)
+        return apply(op, to: operand, context: context)
+    }
+
+    private mutating func apply(_ op: Character, to operand: VimOperandRange, context: VimContext) -> [VimCommand] {
+        let text = context.text as NSString
+        var range = operand.range
+        var yanked = text.substring(with: range)
+        if operand.linewise {
+            // The register holds lines without their terminator; put adds it back.
+            yanked = yanked.trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
+        }
+        register = VimRegister(text: yanked, linewise: operand.linewise)
+        let change = VimChange.keys(pendingKeys, count: hasExplicitCount ? effectiveCount : nil)
+        clearPending()
+
+        switch op {
+        case "y":
+            let caret = operand.linewise ? context.caret : min(context.caret, range.location)
+            return caret == context.caret ? [] : [.moveCaret(to: caret)]
+        case "c":
+            lastChange = change
+            mode = .insert
+            if operand.linewise {
+                // Keep the line, empty it.
+                let start = VimMotions.lineStart(of: range.location, in: context.text)
+                let end = VimMotions.lineEnd(of: max(range.location, range.upperBound - 1), in: context.text)
+                range = NSRange(location: start, length: end - start)
+            }
+            return [.replace(range, with: "", caretAt: range.location), .setMode(.insert)]
+        default:
+            lastChange = change
+            let remaining = text.replacingCharacters(in: range, with: "")
+            let caret = operand.linewise
+                ? VimMotions.firstNonBlank(ofLineAt: min(range.location, (remaining as NSString).length), in: remaining)
+                : range.location
+            return [.replace(range, with: "", caretAt: VimMotions.clampToLine(caret, in: remaining))]
+        }
+    }
+
+    private mutating func deleteCharacters(forward: Bool, context: VimContext) -> [VimCommand] {
+        let count = effectiveCount
+        let change = VimChange.keys(pendingKeys, count: hasExplicitCount ? count : nil)
+        clearPending()
+        let text = context.text
+        let start = VimMotions.lineStart(of: context.caret, in: text)
+        let end = VimMotions.lineEnd(of: context.caret, in: text)
+        let range = forward
+            ? NSRange(location: context.caret, length: min(count, end - context.caret))
+            : NSRange(location: max(start, context.caret - count), length: min(count, context.caret - start))
+        guard range.length > 0 else { return [] }
+        register = VimRegister(text: (text as NSString).substring(with: range), linewise: false)
+        lastChange = change
+        let remaining = (text as NSString).replacingCharacters(in: range, with: "")
+        return [.replace(range, with: "", caretAt: VimMotions.clampToLine(range.location, in: remaining))]
+    }
+
+    private mutating func put(after: Bool, context: VimContext) -> [VimCommand] {
+        let count = effectiveCount
+        let change = VimChange.keys(pendingKeys, count: hasExplicitCount ? count : nil)
+        clearPending()
+        guard let register, !register.text.isEmpty else { return [] }
+        lastChange = change
+        let text = context.text
+        let payload = String(repeating: register.text, count: count)
+        if register.linewise {
+            if after {
+                let end = VimMotions.lineEnd(of: context.caret, in: text)
+                let inserted = "\n" + String(repeating: register.text + "\n", count: count).dropLast()
+                return [.replace(NSRange(location: end, length: 0), with: String(inserted),
+                                 caretAt: end + 1 + leadingBlankCount(of: register.text))]
+            }
+            let start = VimMotions.lineStart(of: context.caret, in: text)
+            let inserted = String(repeating: register.text + "\n", count: count)
+            return [.replace(NSRange(location: start, length: 0), with: inserted,
+                             caretAt: start + leadingBlankCount(of: register.text))]
+        }
+        let empty = VimMotions.lineIsEmpty(containing: context.caret, in: text)
+        let at = after && !empty ? context.caret + 1 : context.caret
+        let length = (payload as NSString).length
+        return [.replace(NSRange(location: at, length: 0), with: payload, caretAt: at + length - 1)]
+    }
+
+    private func leadingBlankCount(of line: String) -> Int {
+        line.prefix { $0 == " " || $0 == "\t" }.count
     }
 
     mutating func fail() -> [VimCommand] {

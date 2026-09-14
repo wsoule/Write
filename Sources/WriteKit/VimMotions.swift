@@ -80,6 +80,10 @@ public enum VimMotions {
         c == 0x20 || c == 0x09
     }
 
+    static func isBlankOrNewline(_ c: unichar) -> Bool {
+        c == newline || isBlank(c)
+    }
+
     // MARK: - Targets
 
     /// Where `motion` lands from `position`, or nil when it cannot move at
