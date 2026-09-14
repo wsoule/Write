@@ -42,6 +42,13 @@ the list. `⇧⏎` is a plain line break, and inside a fenced code block Return 
 left alone. Backspace against a paragraph break removes the whole break, so it
 undoes exactly one Return.
 
+Write is modal, like vim. A document opens in **normal** mode: `i` `a` `o`
+start writing, `Esc` goes back. `h j k l w b e 0 ^ $ gg G { } f t` move
+(with counts: `3w`), `d c y` operate on a motion (`dw`, `d2j`, `yy`),
+`x` deletes a character, `p` puts what was last deleted or yanked, `u`
+undoes, `.` repeats, `v` and `V` select. `j` and `k` move by display line,
+since in prose a line is a paragraph. The footer shows the mode.
+
 The markers around **bold**, *italic*, `code` and [link](https://example.com)
 text are collapsed to nothing once they are closed — the text styles itself and
 the source stays plain Markdown. Put the caret on or next to a span and its
@@ -55,6 +62,8 @@ replacing it.
 
 | | |
 |---|---|
+| `Esc` | Normal mode |
+| `i` | Insert mode |
 | `⌘N` | New document |
 | `⌘O` | Open |
 | `⌘K` | Open recent |

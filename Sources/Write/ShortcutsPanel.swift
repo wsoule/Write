@@ -5,6 +5,12 @@ enum ShortcutsPanel {
     private static var panel: NSPanel?
 
     private static let shortcuts: [(String, String)] = [
+        ("Esc", "Normal mode"),
+        ("i / a / o", "Insert mode: here / after / on a new line"),
+        ("h j k l  w b e  0 $  gg G", "Move (with counts: 3w)"),
+        ("d c y + motion", "Delete / change / yank"),
+        ("dd  yy  x  p  u  .", "Line delete / yank, char delete, put, undo, repeat"),
+        ("v / V", "Visual / visual line"),
         ("⌘N", "New document"),
         ("⌘O", "Open"),
         ("⌘K", "Open recent"),
