@@ -4,6 +4,9 @@ A dead-simple Markdown writing app for macOS. One window, one column of text,
 and nothing else in the way. It follows the system's light and dark appearance
 without a setting of its own.
 
+<img width="878" alt="Write in dark mode" src="docs/images/screenshot-dark.png" />
+<img width="878" alt="Write in light mode" src="docs/images/screenshot-light.png" />
+
 This is a native macOS port of [Omawrite](https://github.com/omacom/omawrite),
 which is written in Qt Quick and C++ for Omarchy. The typography, palette,
 Markdown styling and editing behaviour come from there; the shell is AppKit.
