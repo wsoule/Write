@@ -76,12 +76,14 @@ public enum VimMotions {
         return i
     }
 
-    static func isBlank(_ c: unichar) -> Bool {
-        c == 0x20 || c == 0x09
+    /// The furthest a normal-mode caret rests on the line: its last
+    /// character, or the line start when it is empty.
+    static func lastCharacter(ofLineAt position: Int, in t: NSString) -> Int {
+        max(lineStart(of: position, in: t), lineEnd(of: position, in: t) - 1)
     }
 
-    static func isBlankOrNewline(_ c: unichar) -> Bool {
-        c == newline || isBlank(c)
+    static func isBlank(_ c: unichar) -> Bool {
+        c == 0x20 || c == 0x09
     }
 
     // MARK: - Targets
@@ -100,7 +102,7 @@ public enum VimMotions {
             let start = lineStart(of: p, in: t)
             return p > start ? max(start, p - n) : nil
         case .right:
-            let last = max(lineStart(of: p, in: t), lineEnd(of: p, in: t) - 1)
+            let last = lastCharacter(ofLineAt: p, in: t)
             return p < last ? min(last, p + n) : nil
         case .lineStart:
             return lineStart(of: p, in: t)
@@ -152,10 +154,15 @@ public enum VimMotions {
         case .documentStart, .documentEnd, .line, .displayLineDown, .displayLineUp:
             let n = max(1, min(count, 10_000))
             switch motion {
-            case .displayLineDown:
-                return linesRange(from: p, to: startOfLine(number: lineNumber(of: p, in: t) + n, in: t), in: text)
-            case .displayLineUp:
-                return linesRange(from: p, to: startOfLine(number: max(1, lineNumber(of: p, in: t) - n), in: t), in: text)
+            case .displayLineDown, .displayLineUp:
+                // Operators take logical lines. The count may run off the
+                // end, as `5j` does, but from the last (or first) line the
+                // motion cannot move at all, and the operator is cancelled
+                // rather than acting on the line it never left.
+                let line = lineNumber(of: p, in: t)
+                let target = startOfLine(number: motion == .displayLineDown ? line + n : max(1, line - n), in: t)
+                guard target != lineStart(of: p, in: t) else { return nil }
+                return linesRange(from: p, to: target, in: text)
             default:
                 guard let target = target(of: motion, from: p, in: text, count: count) else { return nil }
                 return linesRange(from: p, to: target, in: text)
@@ -195,6 +202,42 @@ public enum VimMotions {
             lo = max(0, lo)
             return VimOperandRange(range: NSRange(location: lo, length: hi - lo), linewise: false)
         }
+    }
+
+    /// What `cw` changes: vim's oldest special case. On a non-blank it is
+    /// `ce` — except that from the last character of a word the first hop
+    /// stays put (vim's end_word "stop"), so `cw` on a one-letter word
+    /// changes that letter alone rather than running on to the end of the
+    /// word after it; a count still moves on from there. On a blank it is
+    /// the plain `dw` range.
+    public static func changeWordRange(from position: Int, in text: String, count: Int = 1,
+                                       big: Bool) -> VimOperandRange? {
+        let t = text as NSString
+        let p = min(max(position, 0), t.length)
+        guard p < t.length, charClass(t.character(at: p), big: big) != .blank else {
+            return operandRange(of: .wordForward(big: big), from: p, in: text, count: count)
+        }
+        let n = max(1, min(count, 10_000))
+        let first = isWordEnd(p, in: t, big: big) ? p : (wordEndOnce(from: p, in: t, big: big) ?? p)
+        let target = repeated(n - 1, from: first) { wordEndOnce(from: $0, in: t, big: big) } ?? first
+        return VimOperandRange(range: NSRange(location: p, length: min(target + 1, t.length) - p), linewise: false)
+    }
+
+    /// The lines a linewise range covers, without the newline `linesRange`
+    /// took along: for `cc`, which keeps the lines and empties them, and
+    /// for the register, which holds lines without a terminator. A range
+    /// that reaches an unterminated last line took the newline *before*
+    /// its top line, so it starts one character early, on that newline —
+    /// which is never the top line's own: an empty one starts on its own
+    /// newline, one further on.
+    public static func lineSpan(of range: NSRange, in text: String) -> NSRange {
+        let t = text as NSString
+        var first = range.location
+        if range.upperBound == t.length, first > 0, first < t.length, t.character(at: first) == newline {
+            first += 1
+        }
+        let last = max(first, range.upperBound - 1)
+        return NSRange(location: first, length: lineEnd(of: last, in: t) - first)
     }
 
     /// Whole lines from the one at `position`, `count` of them: for `dd`,
@@ -253,6 +296,12 @@ public enum VimMotions {
             i += 1
         }
         return i == p ? nil : i
+    }
+
+    /// Whether `p` is the last character of its word (or punctuation) run.
+    static func isWordEnd(_ p: Int, in t: NSString, big: Bool) -> Bool {
+        let c = charClass(t.character(at: p), big: big)
+        return c != .blank && (p + 1 >= t.length || charClass(t.character(at: p + 1), big: big) != c)
     }
 
     static func wordEndOnce(from p: Int, in t: NSString, big: Bool) -> Int? {

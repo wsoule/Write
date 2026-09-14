@@ -158,6 +158,63 @@ final class VimMotionsTests: XCTestCase {
         XCTAssertNil(VimMotions.operandRange(of: .find("z", forward: true, till: false), from: 0, in: "abc"))
     }
 
+    /// `dj` on the last line and `dk` on the first cannot move, so the
+    /// operator is cancelled (spec, Errors) rather than acting on the one
+    /// line the clamp lands back on; a count that merely runs off the end
+    /// still takes what is there, as `5j` would.
+    func testVerticalOperatorRangesFailWhereTheMotionCannotMove() {
+        let text = "one\ntwo\nthree"
+        XCTAssertNil(VimMotions.operandRange(of: .displayLineDown, from: 9, in: text), "dj on the last line")
+        XCTAssertNil(VimMotions.operandRange(of: .displayLineUp, from: 1, in: text), "dk on the first line")
+        XCTAssertEqual(VimMotions.operandRange(of: .displayLineDown, from: 5, in: text, count: 9),
+                       VimOperandRange(range: NSRange(location: 3, length: 10), linewise: true), "the count runs off the end")
+        XCTAssertEqual(VimMotions.operandRange(of: .displayLineUp, from: 9, in: text, count: 9),
+                       VimOperandRange(range: NSRange(location: 0, length: 13), linewise: true))
+    }
+
+    /// `cw` is `ce` (vim's special case) except from the last character of
+    /// a word, where the first hop stays put — vim's end_word "stop" — so
+    /// `cw` on a one-letter word changes that letter alone. A count still
+    /// reaches the words after it, and on a blank it is the plain `dw`.
+    func testChangeWordStopsAtTheWordEndItIsAlreadyOn() {
+        let text = "a bc d"
+        XCTAssertEqual(VimMotions.changeWordRange(from: 0, in: text, big: false),
+                       VimOperandRange(range: NSRange(location: 0, length: 1), linewise: false), "a one-letter word")
+        XCTAssertEqual(VimMotions.changeWordRange(from: 3, in: text, big: false),
+                       VimOperandRange(range: NSRange(location: 3, length: 1), linewise: false), "the last character of a word")
+        XCTAssertEqual(VimMotions.changeWordRange(from: 2, in: text, big: false),
+                       VimOperandRange(range: NSRange(location: 2, length: 2), linewise: false), "mid-word: ce")
+        XCTAssertEqual(VimMotions.changeWordRange(from: 0, in: text, count: 2, big: false),
+                       VimOperandRange(range: NSRange(location: 0, length: 4), linewise: false), "2cw: the second hop moves on")
+        XCTAssertEqual(VimMotions.changeWordRange(from: 5, in: text, big: false),
+                       VimOperandRange(range: NSRange(location: 5, length: 1), linewise: false), "the last character of the document")
+        XCTAssertEqual(VimMotions.changeWordRange(from: 1, in: text, big: false),
+                       VimOperandRange(range: NSRange(location: 1, length: 1), linewise: false), "on a blank: dw")
+        XCTAssertEqual(VimMotions.changeWordRange(from: 0, in: "a.b c", big: false),
+                       VimOperandRange(range: NSRange(location: 0, length: 1), linewise: false), "punctuation ends the word")
+        XCTAssertEqual(VimMotions.changeWordRange(from: 0, in: "a.b c", big: true),
+                       VimOperandRange(range: NSRange(location: 0, length: 3), linewise: false), "cW: the run is blank-delimited")
+        XCTAssertNil(VimMotions.changeWordRange(from: 6, in: text, big: false), "past the end")
+    }
+
+    /// A linewise range takes a newline with it so a delete never strands
+    /// an empty line — the one *before* its top line when it reaches an
+    /// unterminated last line. `lineSpan` gives back just the lines, for
+    /// `cc` (which keeps them) and the register.
+    func testLineSpanDropsTheNewlineALinewiseRangeTookAlong() {
+        let text = "one\ntwo\nthree"
+        XCTAssertEqual(VimMotions.lineSpan(of: NSRange(location: 4, length: 4), in: text),
+                       NSRange(location: 4, length: 3), "a middle line: the trailing newline")
+        XCTAssertEqual(VimMotions.lineSpan(of: NSRange(location: 7, length: 6), in: text),
+                       NSRange(location: 8, length: 5), "the last line: the preceding newline")
+        XCTAssertEqual(VimMotions.lineSpan(of: NSRange(location: 0, length: 13), in: text),
+                       NSRange(location: 0, length: 13), "the whole document")
+        XCTAssertEqual(VimMotions.lineSpan(of: NSRange(location: 1, length: 3), in: "a\n\nb"),
+                       NSRange(location: 2, length: 2), "an empty top line is not mistaken for the stolen newline")
+        XCTAssertEqual(VimMotions.lineSpan(of: VimMotions.lineRange(at: 3, in: "a\n\n").range, in: "a\n\n"),
+                       NSRange(location: 3, length: 0), "the empty line after a trailing newline")
+    }
+
     func testLineRangesIncludeTheNewlineOrEatThePrecedingOne() {
         let text = "one\ntwo\nthree"
         XCTAssertEqual(VimMotions.lineRange(at: 5, in: text),

@@ -133,6 +133,58 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(run("cw", text: "foo bar", caret: 0).0.mode, .insert)
     }
 
+    /// Regression: a linewise `c` reaching an unterminated last line
+    /// computed the lines to empty from the deletion range, whose location
+    /// is the *preceding* newline there, and so wiped the paragraph above
+    /// as well. The register is cut from the lines the same way, so a
+    /// range starting on an empty line keeps it.
+    func testLinewiseChangeOnTheLastLineKeepsThePrecedingParagraph() {
+        let (state, commands) = run("cc", text: "one\ntwo", caret: 5)
+        XCTAssertEqual(commands, [.replace(NSRange(location: 4, length: 3), with: "", caretAt: 4), .setMode(.insert)])
+        XCTAssertEqual(state.register, VimRegister(text: "two", linewise: true))
+        XCTAssertEqual(run("cj", text: "one\ntwo\nthree", caret: 5).1.first,
+                       .replace(NSRange(location: 4, length: 9), with: "", caretAt: 4), "cj onto the last line")
+        XCTAssertEqual(run("cG", text: "one\ntwo\nthree", caret: 5).1.first,
+                       .replace(NSRange(location: 4, length: 9), with: "", caretAt: 4))
+        XCTAssertEqual(run("2cc", text: "one\ntwo\nthree", caret: 5).1.first,
+                       .replace(NSRange(location: 4, length: 9), with: "", caretAt: 4))
+        XCTAssertEqual(run("Vc", text: "one\ntwo", caret: 5).1.suffix(2),
+                       [.replace(NSRange(location: 4, length: 3), with: "", caretAt: 4), .setMode(.insert)])
+        XCTAssertEqual(run("cc", text: "one\n\n", caret: 5).1.first,
+                       .replace(NSRange(location: 5, length: 0), with: "", caretAt: 5), "the empty line after a trailing newline")
+        XCTAssertEqual(run("dj", text: "a\n\nb", caret: 2).0.register,
+                       VimRegister(text: "\nb", linewise: true), "the register keeps a leading empty line")
+    }
+
+    /// Regression: `dj` on the last line and `dk` on the first clamp back
+    /// onto the caret's own line, which then got deleted; the spec's
+    /// Errors rule cancels the operator instead, silently.
+    func testVerticalDeleteOffTheEdgeCancelsTheOperator() {
+        let (state, commands) = run("dj", text: "a\nb", caret: 2)
+        XCTAssertTrue(commands.isEmpty)
+        XCTAssertNil(state.pendingOperator)
+        XCTAssertNil(state.register)
+        XCTAssertTrue(run("dk", text: "a\nb", caret: 0).1.isEmpty)
+        XCTAssertTrue(run("cj", text: "a\nb", caret: 2).1.isEmpty)
+        XCTAssertEqual(run("cj", text: "a\nb", caret: 2).0.mode, .normal)
+        XCTAssertEqual(run("3dj", text: "a\nb\nc", caret: 2).1,
+                       [.replace(NSRange(location: 1, length: 4), with: "", caretAt: 0)], "a count that runs off the end still takes what is there")
+    }
+
+    /// `cw` from the last character of a word — every one-letter word —
+    /// used to run on to the end of the *next* word, because `ce` from a
+    /// word's end does; vim changes only that character.
+    func testChangeWordOnAOneLetterWordChangesOnlyIt() {
+        XCTAssertEqual(run("cw", text: "a bc d", caret: 0).1,
+                       [.replace(NSRange(location: 0, length: 1), with: "", caretAt: 0), .setMode(.insert)])
+        XCTAssertEqual(run("cw", text: "foo bar", caret: 2).1.first,
+                       .replace(NSRange(location: 2, length: 1), with: "", caretAt: 2))
+        XCTAssertEqual(run("2cw", text: "a bc d", caret: 0).1.first,
+                       .replace(NSRange(location: 0, length: 4), with: "", caretAt: 0))
+        XCTAssertEqual(run("cw", text: "foo", caret: 2).1.first,
+                       .replace(NSRange(location: 2, length: 1), with: "", caretAt: 2), "the last character of the document")
+    }
+
     func testYankMovesTheCaretToTheStartOfTheRangeOnly() {
         let (state, commands) = run("yw", text: "foo bar", caret: 0)
         XCTAssertEqual(commands, [])
@@ -170,6 +222,16 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(run("P", text: "one\ntwo", caret: 5, from: state).1,
                        [.replace(NSRange(location: 4, length: 0), with: "  new\n", caretAt: 6)], "above")
         XCTAssertTrue(run("p", text: "abc", caret: 0).1.isEmpty, "empty register")
+    }
+
+    /// A caret past the end of the text (a click leaves it there) must not
+    /// put a character past it: `p` asked for `caret + 1`, one beyond the
+    /// text, and the text view raised.
+    func testPutFromPastTheEndInsertsAtTheEnd() {
+        var state = VimState()
+        state.register = VimRegister(text: "XY", linewise: false)
+        XCTAssertEqual(run("p", text: "abc", caret: 3, from: state).1,
+                       [.replace(NSRange(location: 3, length: 0), with: "XY", caretAt: 4)])
     }
 
     func testOperatorPendingThenNonMotionBeeps() {
@@ -248,6 +310,100 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(commands, [.replace(NSRange(location: 0, length: 2), with: "", caretAt: 0)])
         XCTAssertNil(replayed.pendingOperator, "the find target isn't mistaken for a stray count digit")
         XCTAssertNil(replayed.prefix, "no dangling find prefix left to swallow the next keystroke")
+    }
+
+    /// A `c` change is not complete until Esc: `.` redoes the delete *and*
+    /// the typing, as one change, and comes back to normal mode on the last
+    /// typed character. It used to replay only the keys, leaving the user
+    /// in insert mode with nothing typed.
+    func testDotReplaysAChangeWithWhatItTyped() {
+        let (state, _) = run("cwuno" + esc, text: "one two", caret: 0)
+        XCTAssertEqual(state.lastChange, .keys([.char("c"), .char("w")], count: nil, typed: "uno"))
+        let (replayed, commands) = run(".", text: "uno two", caret: 4, from: state)
+        XCTAssertEqual(commands, [.replace(NSRange(location: 4, length: 3), with: "", caretAt: 4), .setMode(.insert),
+                                  .insertText("uno"), .setMode(.normal), .moveCaret(to: 6)])
+        XCTAssertEqual(replayed.mode, .normal)
+        XCTAssertEqual(replayed.lastChange, state.lastChange, "so a further . repeats it again")
+
+        let emptied = run("cc" + esc, text: "one\ntwo", caret: 0).0
+        XCTAssertEqual(emptied.lastChange, .keys([.char("c"), .char("c")], count: nil, typed: ""),
+                       "nothing typed is still a complete change")
+        XCTAssertEqual(run(".", text: "one\ntwo", caret: 5, from: emptied).1,
+                       [.replace(NSRange(location: 4, length: 3), with: "", caretAt: 4), .setMode(.insert), .setMode(.normal)])
+    }
+
+    /// Regression: a visual operator recorded the bare `d`/`c`/`y` it was
+    /// typed with, so `.` armed an operator for the next motion instead of
+    /// changing anything. Vim repeats a visual change over the same amount
+    /// of text from the caret: that many characters within a line, that
+    /// many lines in visual-line mode, and across lines the same lines
+    /// ending at the same column of the last.
+    func testDotRepeatsAVisualOperatorOverTheSameExtent() {
+        let (state, _) = run("vlld", text: "abcdef", caret: 0)
+        XCTAssertEqual(state.lastChange, .visual(op: "d", extent: .characters(3), typed: nil))
+        let (replayed, commands) = run(".", text: "def", caret: 0, from: state)
+        XCTAssertEqual(commands, [.replace(NSRange(location: 0, length: 3), with: "", caretAt: 0)])
+        XCTAssertNil(replayed.pendingOperator, "no operator left armed")
+        XCTAssertEqual(replayed.register, VimRegister(text: "def", linewise: false))
+        XCTAssertEqual(run(".", text: "xy", caret: 0, from: state).1,
+                       [.replace(NSRange(location: 0, length: 2), with: "", caretAt: 0)], "clamped to the line")
+
+        let (lines, _) = run("Vjd", text: "one\ntwo\nthree\nfour", caret: 0)
+        XCTAssertEqual(lines.lastChange, .visual(op: "d", extent: .lines(2), typed: nil))
+        XCTAssertEqual(run(".", text: "three\nfour\nfive", caret: 1, from: lines).1,
+                       [.replace(NSRange(location: 0, length: 11), with: "", caretAt: 0)])
+
+        let (span, _) = run("vjd", text: "abc\ndef", caret: 1)
+        XCTAssertEqual(span.lastChange, .visual(op: "d", extent: .span(lines: 2, endColumn: 0), typed: nil))
+        XCTAssertEqual(run(".", text: "12345\n6789\nx", caret: 2, from: span).1,
+                       [.replace(NSRange(location: 2, length: 5), with: "", caretAt: 2)])
+    }
+
+    /// Visual `c` is a change like any other: `.` redoes it over the same
+    /// extent with the same text, then returns to normal mode.
+    func testDotRepeatsAVisualChangeWithWhatItTyped() {
+        let (state, _) = run("vlcXY" + esc, text: "abcd", caret: 0)
+        XCTAssertEqual(state.lastChange, .visual(op: "c", extent: .characters(2), typed: "XY"))
+        XCTAssertEqual(state.mode, .normal)
+        let (replayed, commands) = run(".", text: "XYcd", caret: 2, from: state)
+        XCTAssertEqual(commands, [.replace(NSRange(location: 2, length: 2), with: "", caretAt: 2), .setMode(.insert),
+                                  .insertText("XY"), .setMode(.normal), .moveCaret(to: 3)])
+        XCTAssertEqual(replayed.mode, .normal)
+    }
+
+    /// Regression: the caret after a replayed `a`/`A`/`I` insert was
+    /// computed from where the caret stood *before* the entry moved it, so
+    /// `.` landed short of the last typed character.
+    func testDotAfterAppendLandsOnTheLastTypedCharacter() {
+        let append = run("aXY" + esc, text: "", caret: 0).0
+        XCTAssertEqual(run(".", text: "abc", caret: 1, from: append).1,
+                       [.moveCaret(to: 2), .setMode(.insert), .insertText("XY"), .setMode(.normal), .moveCaret(to: 3)])
+        XCTAssertEqual(run("2.", text: "abc", caret: 1, from: append).1.last, .moveCaret(to: 5), "with a count, past all the copies")
+        let appendAtEnd = run("AXY" + esc, text: "", caret: 0).0
+        XCTAssertEqual(run(".", text: "abc\nd", caret: 0, from: appendAtEnd).1,
+                       [.moveCaret(to: 3), .setMode(.insert), .insertText("XY"), .setMode(.normal), .moveCaret(to: 4)])
+        let insertAtStart = run("IXY" + esc, text: "", caret: 0).0
+        XCTAssertEqual(run(".", text: "  abc", caret: 4, from: insertAtStart).1,
+                       [.moveCaret(to: 2), .setMode(.insert), .insertText("XY"), .setMode(.normal), .moveCaret(to: 3)])
+    }
+
+    /// A key vim has no name for (a dead key, forward delete) is refused
+    /// in normal and visual mode like any unknown key, and in insert mode
+    /// ends the reducer's trust in what the session typed.
+    func testUnknownKeysAreRefusedOutsideInsertMode() {
+        let context = VimContext(text: "abc", caret: 0)
+        XCTAssertEqual(VimState.reduce(VimState(), key: .unknown, context: context).1, [.beep])
+        let (cleared, commands) = VimState.reduce(run("d", text: "abc", caret: 0).0, key: .unknown, context: context)
+        XCTAssertEqual(commands, [.beep])
+        XCTAssertNil(cleared.pendingOperator)
+        let (visual, beep) = VimState.reduce(run("v", text: "abc", caret: 0).0, key: .unknown, context: context)
+        XCTAssertEqual(beep, [.beep])
+        XCTAssertEqual(visual.mode, .visual)
+
+        let (insert, none) = VimState.reduce(run("ihi", text: "abc", caret: 0).0, key: .unknown, context: context)
+        XCTAssertTrue(none.isEmpty, "insert mode passes it to the text view")
+        XCTAssertNil(VimState.reduce(insert, key: .escape, context: context).0.lastChange,
+                     "a session the reducer lost track of is not recorded")
     }
 
     /// `.` is a non-motion command like `u`/`x`/`p`: an operator awaiting its

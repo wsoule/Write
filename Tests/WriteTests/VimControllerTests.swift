@@ -27,28 +27,27 @@ final class VimControllerTests: XCTestCase {
     /// is Esc, "\r" is Return, "\u{12}" is ^R.
     private func type(_ keys: String) {
         for character in keys {
-            let event: NSEvent?
+            let event: NSEvent
             switch character {
-            case "\u{1B}":
-                event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                         windowNumber: window.windowNumber, context: nil,
-                                         characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}",
-                                         isARepeat: false, keyCode: 53)
-            case "\u{12}":
-                event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .control, timestamp: 0,
-                                         windowNumber: window.windowNumber, context: nil,
-                                         characters: "\u{12}", charactersIgnoringModifiers: "r",
-                                         isARepeat: false, keyCode: 15)
-            default:
-                event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
-                                         windowNumber: window.windowNumber, context: nil,
-                                         characters: String(character), charactersIgnoringModifiers: String(character),
-                                         isARepeat: false, keyCode: 0)
+            case "\u{1B}": event = keyEvent("\u{1B}", keyCode: 53)
+            case "\u{12}": event = keyEvent("\u{12}", ignoringModifiers: "r", flags: .control, keyCode: 15)
+            default: event = keyEvent(String(character))
             }
-            textView.keyDown(with: event!)
+            textView.keyDown(with: event)
             RunLoop.current.run(until: Date())
         }
     }
+
+    private func keyEvent(_ characters: String, ignoringModifiers: String? = nil,
+                          flags: NSEvent.ModifierFlags = [], keyCode: UInt16 = 0) -> NSEvent {
+        NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0,
+                         windowNumber: window.windowNumber, context: nil,
+                         characters: characters, charactersIgnoringModifiers: ignoringModifiers ?? characters,
+                         isARepeat: false, keyCode: keyCode)!
+    }
+
+    /// Forward delete: AppKit's private-use character for the ⌦ key.
+    private let forwardDelete = "\u{F728}"
 
     private var text: String { document.textStorage.string }
     private var caret: Int { textView.selectedRange().location }
@@ -197,10 +196,79 @@ final class VimControllerTests: XCTestCase {
     }
 
     func testCommandShortcutsAreNotSwallowed() {
-        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0,
-                                     windowNumber: window.windowNumber, context: nil,
-                                     characters: "s", charactersIgnoringModifiers: "s", isARepeat: false, keyCode: 1)!
-        XCTAssertFalse(textView.vim!.handle(event))
+        XCTAssertFalse(textView.vim!.handle(keyEvent("s", flags: .command, keyCode: 1)))
+    }
+
+    /// Option composes a character (⌥a is å) or starts a dead key (⌥e, no
+    /// characters yet), and forward delete edits; the text view would act
+    /// on all of them in normal mode, so they are vim's. A composed
+    /// character is the key itself — some layouts put `{` and `}` behind
+    /// Option — and the rest are refused. Arrows and ⌘ shortcuts still
+    /// pass through.
+    func testOptionKeysAndForwardDeleteAreVims() {
+        XCTAssertEqual(VimController.key(for: keyEvent("å", ignoringModifiers: "a", flags: .option)), .char("å"))
+        XCTAssertEqual(VimController.key(for: keyEvent("{", ignoringModifiers: "8", flags: .option)), .char("{"))
+        XCTAssertEqual(VimController.key(for: keyEvent("", ignoringModifiers: "e", flags: .option)), .unknown, "a dead key")
+        XCTAssertEqual(VimController.key(for: keyEvent("\u{7F}", flags: .option)), .unknown, "⌥⌫ deletes a word")
+        XCTAssertEqual(VimController.key(for: keyEvent(forwardDelete, keyCode: 117)), .unknown)
+        XCTAssertNil(VimController.key(for: keyEvent("\u{F703}", keyCode: 124)), "arrows pass through")
+        XCTAssertNil(VimController.key(for: keyEvent("s", flags: .command, keyCode: 1)))
+    }
+
+    func testForwardDeleteStillDeletesInInsertMode() {
+        type("iabc\u{1B}0i")
+        textView.keyDown(with: keyEvent(forwardDelete, keyCode: 117))
+        XCTAssertEqual(text, "bc")
+    }
+
+    /// A click can leave the caret past a line's last character, where
+    /// normal mode never rests it; a command must see it settled first.
+    /// Charwise `p` there used to insert one past the end and raise.
+    func testCommandsSettleACaretAClickLeftPastTheEnd() {
+        type("iabc\u{1B}0yl")
+        textView.setSelectedRange(NSRange(location: 3, length: 0))
+        type("p")
+        XCTAssertEqual(text, "abca")
+        XCTAssertEqual(caret, 3)
+        textView.setSelectedRange(NSRange(location: 4, length: 0))
+        type("x")
+        XCTAssertEqual(text, "abc", "x deletes the last character, not nothing")
+        XCTAssertEqual(caret, 2)
+    }
+
+    /// `.` after `cw…⎋` redoes the delete and the typing as one change and
+    /// comes back to normal mode on the last typed character.
+    func testDotRepeatsAChangeWithItsTypedText() {
+        type("ione two\u{1B}0")
+        type("cwuno\u{1B}")
+        XCTAssertEqual(text, "uno two")
+        type("w.")
+        XCTAssertEqual(text, "uno uno")
+        XCTAssertEqual(textView.vim?.state.mode, .normal)
+        XCTAssertEqual(caret, 6)
+        type("u")
+        XCTAssertEqual(text, "uno two", "the replay is one undo step")
+    }
+
+    /// `.` after a visual-line delete takes the same number of lines from
+    /// the caret; it used to arm a bare `d` instead.
+    func testDotRepeatsAVisualLineDelete() {
+        type("ia\rb\rc\rd\u{1B}gg")
+        type("Vjd")
+        XCTAssertEqual(text, "b\n\nc\n\nd")
+        type(".")
+        XCTAssertEqual(text, "c\n\nd")
+    }
+
+    /// The caret after a replayed `a` is on the last typed character, as
+    /// it is after the original Esc.
+    func testDotAfterAppendLandsOnTheLastTypedCharacter() {
+        type("iab\u{1B}0aXY\u{1B}")
+        XCTAssertEqual(text, "aXYb")
+        XCTAssertEqual(caret, 2)
+        type("$.")
+        XCTAssertEqual(text, "aXYbXY")
+        XCTAssertEqual(caret, 5)
     }
 
     func testFooterShowsTheModeAndPendingKeys() {

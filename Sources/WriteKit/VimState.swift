@@ -11,6 +11,10 @@ public enum VimKey: Equatable {
     case returnKey
     case backspace
     case control(Character)
+    /// A key vim has no name for that the text view would act on: a dead
+    /// key, forward delete. Refused outside insert mode; inside it, the
+    /// end of the reducer's trust in what the session typed.
+    case unknown
 }
 
 /// Everything the reducer can ask the text view to do. This is the whole
@@ -38,11 +42,70 @@ public struct VimRegister: Equatable {
     }
 }
 
-/// The last change, for `.`: either the normal-mode keys that made it, or an
-/// insert session (how it was entered and what was typed).
+/// The last change, for `.`.
 public enum VimChange: Equatable {
-    case keys([VimKey], count: Int?)
+    /// Normal-mode keys: an operator with its motion, `x`, `p`. For a `c`,
+    /// `typed` is what the insert session it opened typed before Esc.
+    case keys([VimKey], count: Int?, typed: String?)
+    /// An insert session: how it was entered and what was typed.
     case insert(entry: VimKey, text: String, count: Int?)
+    /// A visual-mode operator: `.` covers the same amount of text again
+    /// from the caret, as vim repeats a visual change.
+    case visual(op: Character, extent: VimVisualExtent, typed: String?)
+
+    /// The same change with what its insert session typed.
+    func typing(_ text: String) -> VimChange {
+        switch self {
+        case .keys(let keys, let count, _): return .keys(keys, count: count, typed: text)
+        case .insert(let entry, _, let count): return .insert(entry: entry, text: text, count: count)
+        case .visual(let op, let extent, _): return .visual(op: op, extent: extent, typed: text)
+        }
+    }
+}
+
+/// How much text a visual-mode operator covered.
+public enum VimVisualExtent: Equatable {
+    /// Visual-line: whole lines.
+    case lines(Int)
+    /// Visual, within one line.
+    case characters(Int)
+    /// Visual across lines: this many, ending at that column of the last.
+    case span(lines: Int, endColumn: Int)
+
+    init(from anchor: Int, to caret: Int, linewise: Bool, in text: String) {
+        let t = text as NSString
+        let lo = min(anchor, caret)
+        let hi = max(anchor, caret)
+        let lines = VimMotions.lineNumber(of: hi, in: t) - VimMotions.lineNumber(of: lo, in: t) + 1
+        if linewise {
+            self = .lines(lines)
+        } else if lines == 1 {
+            self = .characters(hi - lo + 1)
+        } else {
+            self = .span(lines: lines, endColumn: hi - VimMotions.lineStart(of: hi, in: t))
+        }
+    }
+
+    /// The same amount of text from `caret`, cut to what is there: lines
+    /// past the end are not taken, and a charwise end stops on the last
+    /// character of its line, the way vim's coladvance clamps.
+    func operand(from caret: Int, in text: String) -> VimOperandRange {
+        let t = text as NSString
+        let end: Int
+        switch self {
+        case .lines(let n):
+            let last = VimMotions.startOfLine(number: VimMotions.lineNumber(of: caret, in: t) + n - 1, in: t)
+            return VimMotions.linesRange(from: caret, to: last, in: text)
+        case .characters(let n):
+            end = min(caret + n - 1, VimMotions.lastCharacter(ofLineAt: caret, in: t))
+        case .span(let n, let column):
+            let lastLine = VimMotions.startOfLine(number: VimMotions.lineNumber(of: caret, in: t) + n - 1, in: t)
+            end = min(lastLine + column, VimMotions.lastCharacter(ofLineAt: lastLine, in: t))
+        }
+        let lo = min(caret, end)
+        let hi = min(max(caret, end) + 1, t.length)
+        return VimOperandRange(range: NSRange(location: lo, length: hi - lo), linewise: false)
+    }
 }
 
 /// What the reducer needs to know about the document right now.
@@ -81,10 +144,12 @@ public struct VimState: Equatable {
     var lastChange: VimChange?
     /// Keys typed since pending state began, replayed into `lastChange`.
     var pendingKeys: [VimKey] = []
-    /// The current insert session, for `.`: nil once it stops being a
+    /// The change the current insert session completes on Esc: how it was
+    /// entered (`i a I A o O`), or the `c` that opened it. Nil outside
+    /// insert mode.
+    var openChange: VimChange?
+    /// What the session has typed, for `.`: nil once it stops being a
     /// straightforward run of typed characters.
-    var insertEntry: VimKey?
-    var insertCount: Int?
     var insertedText: String? = ""
 
     public init() {}
@@ -109,6 +174,11 @@ public struct VimState: Equatable {
     }
 
     var hasExplicitCount: Bool { count != nil || operatorCount != nil }
+
+    /// The normal-mode keys typed so far, as the change `.` would replay.
+    var keysChange: VimChange {
+        .keys(pendingKeys, count: hasExplicitCount ? effectiveCount : nil, typed: nil)
+    }
 
     mutating func clearPending() {
         count = nil
@@ -153,7 +223,7 @@ extension VimState {
             return motion(.displayLineDown, context: context)
         case .backspace:
             return motion(.left, context: context)
-        case .control:
+        case .control, .unknown:
             return fail()
         }
     }
@@ -274,19 +344,17 @@ extension VimState {
     mutating func motion(_ motion: VimMotion, context: VimContext) -> [VimCommand] {
         let count = effectiveCount
         if let op = pendingOperator {
-            var effective = motion
-            // cw on a non-blank is ce: vim's oldest special case.
-            if op == "c", case .wordForward(let big) = motion,
-               context.caret < (context.text as NSString).length,
-               !VimMotions.isBlankOrNewline((context.text as NSString).character(at: context.caret)) {
-                effective = .wordEnd(big: big)
+            let operand: VimOperandRange?
+            if op == "c", case .wordForward(let big) = motion {
+                operand = VimMotions.changeWordRange(from: context.caret, in: context.text, count: count, big: big)
+            } else {
+                operand = VimMotions.operandRange(of: motion, from: context.caret, in: context.text, count: count)
             }
-            guard let operand = VimMotions.operandRange(of: effective, from: context.caret,
-                                                        in: context.text, count: count) else {
+            guard let operand else {
                 clearPending()
                 return []
             }
-            return apply(op, to: operand, context: context)
+            return apply(op, to: operand, context: context, recording: keysChange)
         }
 
         clearPending()
@@ -304,19 +372,19 @@ extension VimState {
     /// dd / cc / yy.
     private mutating func operateOnLines(_ op: Character, context: VimContext) -> [VimCommand] {
         let operand = VimMotions.lineRange(at: context.caret, in: context.text, count: effectiveCount)
-        return apply(op, to: operand, context: context)
+        return apply(op, to: operand, context: context, recording: keysChange)
     }
 
-    private mutating func apply(_ op: Character, to operand: VimOperandRange, context: VimContext) -> [VimCommand] {
+    /// Runs `op` over `operand`. `change` is what `.` will replay: recorded
+    /// by `d` here, by `c` once the insert session it opens ends (with what
+    /// was typed), and never by `y`.
+    private mutating func apply(_ op: Character, to operand: VimOperandRange, context: VimContext,
+                                recording change: VimChange) -> [VimCommand] {
         let text = context.text as NSString
         var range = operand.range
-        var yanked = text.substring(with: range)
-        if operand.linewise {
-            // The register holds lines without their terminator; put adds it back.
-            yanked = yanked.trimmingCharacters(in: CharacterSet(charactersIn: "\n"))
-        }
-        register = VimRegister(text: yanked, linewise: operand.linewise)
-        let change = VimChange.keys(pendingKeys, count: hasExplicitCount ? effectiveCount : nil)
+        // The register holds lines without their terminator; put adds it back.
+        let lines = operand.linewise ? VimMotions.lineSpan(of: range, in: context.text) : range
+        register = VimRegister(text: text.substring(with: lines), linewise: operand.linewise)
         clearPending()
 
         switch op {
@@ -324,33 +392,19 @@ extension VimState {
             let caret: Int
             if operand.linewise {
                 let caretLineStart = VimMotions.lineStart(of: context.caret, in: context.text)
-                // linesRange() steals the *preceding* newline instead of a
-                // trailing one when the range reaches an unterminated last
-                // line (so a delete never strands an empty line), which can
-                // leave `range.location` sitting one character before the
-                // range's true top line. Step past that swallowed newline
-                // before asking which line the range actually starts on.
-                var topLineStart = range.location
-                if range.upperBound == text.length, topLineStart > 0,
-                   text.character(at: topLineStart) == VimMotions.newline {
-                    topLineStart += 1
-                }
-                caret = topLineStart == caretLineStart
+                caret = lines.location == caretLineStart
                     ? context.caret
-                    : VimMotions.firstNonBlank(ofLineAt: topLineStart, in: context.text)
+                    : VimMotions.firstNonBlank(ofLineAt: lines.location, in: context.text)
             } else {
                 caret = min(context.caret, range.location)
             }
             return caret == context.caret ? [] : [.moveCaret(to: caret)]
         case "c":
-            lastChange = change
+            // Keep the lines, empty them.
+            if operand.linewise { range = lines }
+            openChange = change
+            insertedText = ""
             mode = .insert
-            if operand.linewise {
-                // Keep the line, empty it.
-                let start = VimMotions.lineStart(of: range.location, in: context.text)
-                let end = VimMotions.lineEnd(of: max(range.location, range.upperBound - 1), in: context.text)
-                range = NSRange(location: start, length: end - start)
-            }
             return [.replace(range, with: "", caretAt: range.location), .setMode(.insert)]
         default:
             lastChange = change
@@ -364,7 +418,7 @@ extension VimState {
 
     private mutating func deleteCharacters(forward: Bool, context: VimContext) -> [VimCommand] {
         let count = effectiveCount
-        let change = VimChange.keys(pendingKeys, count: hasExplicitCount ? count : nil)
+        let change = keysChange
         clearPending()
         let text = context.text
         let start = VimMotions.lineStart(of: context.caret, in: text)
@@ -381,7 +435,7 @@ extension VimState {
 
     private mutating func put(after: Bool, context: VimContext) -> [VimCommand] {
         let count = effectiveCount
-        let change = VimChange.keys(pendingKeys, count: hasExplicitCount ? count : nil)
+        let change = keysChange
         clearPending()
         guard let register, !register.text.isEmpty else { return [] }
         lastChange = change
@@ -399,8 +453,10 @@ extension VimState {
             return [.replace(NSRange(location: start, length: 0), with: inserted,
                              caretAt: start + leadingBlankCount(of: register.text))]
         }
+        // After the caret, except on an empty line; and never past the
+        // text, where a click can leave the caret.
         let empty = VimMotions.lineIsEmpty(containing: context.caret, in: text)
-        let at = after && !empty ? context.caret + 1 : context.caret
+        let at = min(after && !empty ? context.caret + 1 : context.caret, (text as NSString).length)
         let length = (payload as NSString).length
         return [.replace(NSRange(location: at, length: 0), with: payload, caretAt: at + length - 1)]
     }
@@ -461,12 +517,12 @@ extension VimState {
             }
             switch c {
             case "d", "x", "y", "c":
-                let operand = visualRange(caret: context.caret, context: context)
                 let op: Character = c == "x" ? "d" : c
-                pendingOperator = nil
-                let commands = apply(op, to: operand, context: context)
-                let goesToInsert = op == "c"
-                return leaveVisual(commands: commands, keepInsert: goesToInsert)
+                let extent = VimVisualExtent(from: visualAnchor ?? context.caret, to: context.caret,
+                                             linewise: mode == .visualLine, in: context.text)
+                let commands = apply(op, to: visualRange(caret: context.caret, context: context), context: context,
+                                     recording: .visual(op: op, extent: extent, typed: nil))
+                return leaveVisual(commands: commands, keepInsert: op == "c")
             case "p":
                 let operand = visualRange(caret: context.caret, context: context)
                 clearPending()
@@ -506,7 +562,7 @@ extension VimState {
         case .control(let c) where c == "r":
             return [.redo]
         default:
-            return [.beep]
+            return fail()
         }
     }
 
@@ -542,8 +598,7 @@ extension VimState {
     private mutating func enterInsert(with c: Character, context: VimContext) -> [VimCommand] {
         let count = hasExplicitCount ? effectiveCount : nil
         clearPending()
-        insertEntry = .char(c)
-        insertCount = count
+        openChange = .insert(entry: .char(c), text: "", count: count)
         insertedText = ""
         mode = .insert
 
@@ -575,7 +630,7 @@ extension VimState {
             } else {
                 insertedText = nil
             }
-        case .control:
+        case .control, .unknown:
             // Anything else escapes the reducer's model of "what got typed";
             // give up on replaying this session rather than replay garbage.
             insertedText = nil
@@ -585,8 +640,9 @@ extension VimState {
 
     private mutating func leaveInsert(context: VimContext) -> [VimCommand] {
         var commands: [VimCommand] = [.setMode(.normal)]
-        if let text = insertedText, let count = insertCount, count > 1, !text.isEmpty {
-            let entryChar = insertEntry.map(entryCharacter)
+        if case .insert(let entry, _, let count?)? = openChange, count > 1,
+           let text = insertedText, !text.isEmpty {
+            let entryChar = entryCharacter(entry)
             if entryChar == "o" || entryChar == "O" {
                 // o/O opens one new line per repeat (a `3o` list continuation
                 // wants 3 lines), unlike i/a/I/A where the extra copies land
@@ -601,21 +657,32 @@ extension VimState {
                 commands.insert(.insertText(String(repeating: text, count: count - 1)), at: 0)
             }
         }
-        if let entry = insertEntry, let text = insertedText, !text.isEmpty {
-            lastChange = .insert(entry: entry, text: text, count: insertCount)
+        if let change = openChange {
+            switch change {
+            case .insert:
+                // Nothing typed is no change; typing the reducer lost track
+                // of is not worth replaying wrong.
+                if let text = insertedText, !text.isEmpty { lastChange = change.typing(text) }
+            case .keys, .visual:
+                // The delete already happened, so a `c` is a change even
+                // when the typing is lost: `.` then replays the delete alone.
+                lastChange = change.typing(insertedText ?? "")
+            }
         }
         mode = .normal
-        insertEntry = nil
-        insertCount = nil
+        openChange = nil
         insertedText = ""
-
-        // Vim steps back onto the last typed character.
-        let caret = context.caret
-        let start = VimMotions.lineStart(of: caret, in: context.text)
-        if caret > start {
-            commands.append(.moveCaret(to: VimMotions.clampToLine(caret - 1, in: context.text)))
+        if let step = Self.stepBack(from: context.caret, in: context.text) {
+            commands.append(step)
         }
         return commands
+    }
+
+    /// Vim's Esc steps back onto the last typed character, unless the
+    /// caret is at the start of a line.
+    private static func stepBack(from caret: Int, in text: String) -> VimCommand? {
+        guard caret > VimMotions.lineStart(of: caret, in: text) else { return nil }
+        return .moveCaret(to: VimMotions.clampToLine(caret - 1, in: text))
     }
 
     // MARK: - Repeat
@@ -624,48 +691,81 @@ extension VimState {
         let newCount = hasExplicitCount ? effectiveCount : nil
         clearPending()
         guard let change = lastChange else { return [] }
+        var commands: [VimCommand]
+        var typing: [VimCommand] = []
         switch change {
-        case .keys(let keys, let count):
+        case .keys(let keys, let count, let typed):
             let digits = (newCount ?? count).map { Array(String($0)).map { VimKey.char($0) } } ?? []
             var replay = self
             replay.clearPending()
-            var commands: [VimCommand] = []
+            commands = []
             for key in digits + keys {
                 commands += replay.reduceNormal(key, context: context)
             }
-            replay.lastChange = change
             self = replay
-            return commands
+            if let typed, !typed.isEmpty { typing = [.insertText(typed)] }
         case .insert(let entry, let text, let count):
             let entryChar = entryCharacter(entry)
-            var commands = enterInsert(with: entryChar, context: context)
+            commands = enterInsert(with: entryChar, context: context)
             let times = newCount ?? count ?? 1
             if entryChar == "o" || entryChar == "O" {
                 // Same reasoning as leaveInsert's counted o/O: each repeat
                 // is its own new line, not the text pasted onto itself.
-                commands.append(.insertText(text))
+                typing = [.insertText(text)]
                 for _ in 1..<times {
-                    commands.append(.smartReturn(after: true))
-                    commands.append(.insertText(text))
+                    typing.append(.smartReturn(after: true))
+                    typing.append(.insertText(text))
                 }
             } else {
-                commands.append(.insertText(String(repeating: text, count: times)))
+                typing = [.insertText(String(repeating: text, count: times))]
             }
+        case .visual(let op, let extent, let typed):
+            commands = apply(op, to: extent.operand(from: context.caret, in: context.text),
+                             context: context, recording: change)
+            if let typed, !typed.isEmpty { typing = [.insertText(typed)] }
+        }
+        // The replay opened an insert session (unless a `c`'s motion
+        // failed): type into it and leave it as Esc would. The step back
+        // needs the caret after the typing, which the text view has not
+        // reported yet, so it is worked out from the commands themselves.
+        if mode == .insert {
+            commands += typing
             commands.append(.setMode(.normal))
             mode = .normal
-            insertEntry = nil
+            openChange = nil
             insertedText = ""
-            lastChange = change
-            // o/O land after a SmartReturn pushes the text onto a line the
-            // controller creates, so the caret math below (right for i/a,
-            // which insert at the caret in place) does not apply to them;
-            // the controller's post-batch clamp positions the caret instead.
-            if entryChar != "o" && entryChar != "O" {
-                let landing = context.caret + (text as NSString).length * times
-                commands.append(.moveCaret(to: max(0, landing - 1)))
+            if case let (after, landing)? = Self.outcome(of: commands, text: context.text, caret: context.caret),
+               let step = Self.stepBack(from: landing, in: after) {
+                commands.append(step)
             }
-            return commands
         }
+        lastChange = change
+        return commands
+    }
+
+    /// The text and caret once the text view has run `commands`. Nil past
+    /// a SmartReturn: the line it opens is the text view's, so the caret
+    /// after an `o`/`O` replay is left to the controller's clamp.
+    private static func outcome(of commands: [VimCommand], text: String, caret: Int) -> (String, Int)? {
+        var text = text as NSString
+        var caret = caret
+        for command in commands {
+            switch command {
+            case .moveCaret(let to):
+                caret = to
+            case .replace(let range, let replacement, let caretAt):
+                text = text.replacingCharacters(in: range, with: replacement) as NSString
+                caret = caretAt
+            case .insertText(let inserted):
+                text = text.replacingCharacters(in: NSRange(location: caret, length: 0), with: inserted) as NSString
+                caret += (inserted as NSString).length
+            case .setMode:
+                break
+            default:
+                return nil
+            }
+        }
+        return (text as String, caret)
     }
 
     private func entryCharacter(_ key: VimKey) -> Character {

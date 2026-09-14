@@ -48,6 +48,10 @@ final class VimController {
     func handle(_ event: NSEvent) -> Bool {
         guard let key = Self.key(for: event) else { return false }
 
+        // A click can leave the caret past a line's last character, or
+        // drag out a selection; neither is a place normal mode's commands
+        // expect to start from.
+        settleCaret()
         let context = VimContext(text: textView.string, caret: caret)
         let (next, commands) = VimState.reduce(state, key: key, context: context)
         let wasInsert = state.mode == .insert
@@ -68,24 +72,45 @@ final class VimController {
         return true
     }
 
-    private static func key(for event: NSEvent) -> VimKey? {
+    /// The key as vim sees it, or nil for one the text view should have
+    /// even outside insert mode: a ⌘ shortcut, or an arrow and the like,
+    /// which move but never edit.
+    static func key(for event: NSEvent) -> VimKey? {
         let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
-        if flags.contains(.command) || flags.contains(.option) { return nil }
+        if flags.contains(.command) { return nil }
         if event.keyCode == 53 { return .escape }
         if flags.contains(.control) {
             guard let c = event.charactersIgnoringModifiers?.first else { return nil }
             return .control(c)
         }
-        guard let characters = event.characters, let first = characters.first else { return nil }
+        let first = event.characters?.first
+        if flags.contains(.option) {
+            // Option composes a character (⌥a is å) or starts a dead key
+            // (⌥e, no characters yet), and the text view would insert
+            // either. Vim binds nothing to Option itself, so a composed
+            // character is the key — some layouts put `{` and `}` behind
+            // it — and the rest (dead keys, ⌥⌫, ⌥→) are refused.
+            if let first, Self.isPrintable(first) { return .char(first) }
+            return .unknown
+        }
+        guard let first else { return nil }
         switch first {
         case "\r", "\n": return .returnKey
         case "\u{7F}", "\u{08}": return .backspace
+        case "\u{F728}": return .unknown   // forward delete edits
         default:
             // Arrow keys and friends arrive as private-use characters; vim
             // has no use for them in normal mode.
             guard first.unicodeScalars.first.map({ $0.value < 0xF700 }) ?? false else { return nil }
             return .char(first)
         }
+    }
+
+    /// Neither a control character nor one of AppKit's private-use
+    /// function keys.
+    private static func isPrintable(_ c: Character) -> Bool {
+        guard let value = c.unicodeScalars.first?.value else { return false }
+        return value >= 0x20 && value != 0x7F && !(0xF700...0xF8FF).contains(value)
     }
 
     // MARK: - Commands
@@ -146,8 +171,9 @@ final class VimController {
                                   stillSelecting: false)
     }
 
-    /// Normal mode's caret sits on a character; after any command batch,
-    /// keep it there, and collapse whatever selection visual mode left.
+    /// Normal mode's caret sits on a character; before and after any
+    /// command batch, keep it there, and collapse whatever selection
+    /// visual mode or the mouse left.
     private func settleCaret() {
         switch state.mode {
         case .visual, .visualLine:
@@ -161,6 +187,9 @@ final class VimController {
             if clamped != selection.location || selection.length > 0
                 || textView.selectionAffinity != .downstream {
                 place(clamped)
+                // A caret that needed settling is not where a vertical
+                // move left it, whatever position it ends up at.
+                wanted = nil
             }
         }
     }
