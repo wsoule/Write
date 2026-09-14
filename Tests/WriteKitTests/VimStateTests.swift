@@ -324,4 +324,33 @@ final class VimStateTests: XCTestCase {
         XCTAssertEqual(run("vlp", text: "abc", caret: 0, from: state).1.last,
                        .replace(NSRange(location: 0, length: 2), with: "Z", caretAt: 0))
     }
+
+    /// Visual mode's fallback only extends the selection for real motions.
+    /// i/a/I/A/O/u/X/P/. are normal-mode commands outside visual's spec'd
+    /// vocabulary (Leave is "Esc, or an operator" — d x c y) and must beep
+    /// and clear pending state instead of silently running, which would
+    /// otherwise drop into insert with a stale anchor, fire an undo without
+    /// leaving visual mode, or mutate the document while still `.visual`.
+    func testVisualModeBeepsOnNonMotionNormalCommands() {
+        let entryCommands = run("v", text: "foo bar", caret: 0).1
+        for key in ["i", "a", "I", "A", "O", "u", "X", "P", "."] {
+            let (state, commands) = run("v" + key, text: "foo bar", caret: 0)
+            XCTAssertEqual(commands, entryCommands + [.beep], "v\(key) should only beep, not act")
+            XCTAssertEqual(state.mode, .visual, "v\(key) should stay in visual mode")
+            XCTAssertEqual(state.visualAnchor, 0, "v\(key) should leave the anchor untouched")
+        }
+    }
+
+    /// The specific regression this guards against: `.` replaying a
+    /// normal-mode change (here `dw`) while nominally still in visual mode,
+    /// mutating the document out from under a stale selection.
+    func testDotDoesNotReplayANormalModeChangeFromVisualMode() {
+        let primed = run("dw", text: "foo bar", caret: 0).0
+        XCTAssertNotNil(primed.lastChange, "dw should have set up a change to replay")
+        let (state, commands) = run("v.", text: "foo bar", caret: 0, from: primed)
+        XCTAssertEqual(commands.last, .beep)
+        XCTAssertEqual(state.mode, .visual)
+        XCTAssertFalse(commands.contains { if case .replace = $0 { return true } else { return false } },
+                        "no document mutation should escape visual mode's `.`")
+    }
 }

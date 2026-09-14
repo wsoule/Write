@@ -422,6 +422,15 @@ extension VimState {
         .select(visualRange(caret: caret, context: context).range)
     }
 
+    /// The motion keys visual mode's selection-extending fallback may
+    /// delegate to `reduceNormalCharacter`. Kept in sync with the spec's
+    /// motion table (`h l j k w b e 0 ^ $ { } gg G`, blank-delimited and
+    /// find/till forms) — everything else is an unknown key in visual mode.
+    private static let visualMotionKeys: Set<Character> = [
+        "h", "l", "j", "k", "w", "W", "b", "B", "e", "E",
+        "0", "^", "$", "{", "}", "G", "g", "f", "F", "t", "T", ";", ",",
+    ]
+
     private func visualRange(caret: Int, context: VimContext) -> VimOperandRange {
         let anchor = visualAnchor ?? caret
         if mode == .visualLine {
@@ -478,7 +487,16 @@ extension VimState {
             default:
                 break
             }
-            // Anything else is a motion that extends the selection.
+            // Anything else extends the selection only if it is actually a
+            // motion. Visual mode's vocabulary (spec: "Leave" is Esc or an
+            // operator — d x c y, plus the p/o/v/V handled above) does not
+            // include normal-mode commands like i/a/I/A/O/u/X/P/.; delegating
+            // those to reduceNormalCharacter regardless — as the plan's
+            // sample did — would drop visual mode into insert, fire an
+            // undo, or mutate the document while `mode` stayed `.visual`
+            // with a stale selection. So whitelist the real motion keys and
+            // beep (clearing pending, per the Errors rule) for the rest.
+            guard Self.visualMotionKeys.contains(c) else { return fail() }
             let before = self
             let moves = reduceNormalCharacter(c, context: context)
             // reduceNormalCharacter may have set a prefix (g, f); keep waiting.
