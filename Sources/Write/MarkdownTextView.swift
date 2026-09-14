@@ -204,10 +204,24 @@ final class MarkdownTextView: NSTextView {
         if flag {
             color.withAlphaComponent(0.45).setFill()
             block.fill()
-        } else {
-            // Redraw the glyph under the block rather than blanking it.
-            setNeedsDisplay(block.insetBy(dx: -1, dy: -1))
         }
+    }
+
+    /// AppKit erases the old caret by invalidating the stock 1pt rect, and
+    /// the redraw that follows is clipped to it, so a block would neither
+    /// blink off nor follow the caret. Every 1pt invalidation outside insert
+    /// mode is widened to the widest cell in use: the erase comes after the
+    /// selection has moved, so the old block's own font can no longer be
+    /// asked.
+    override func setNeedsDisplay(_ rect: NSRect, avoidAdditionalLayout flag: Bool) {
+        super.setNeedsDisplay(widenedToBlockCaret(rect), avoidAdditionalLayout: flag)
+    }
+
+    func widenedToBlockCaret(_ rect: NSRect) -> NSRect {
+        guard vim?.showsBlockCaret == true, rect.width <= 1 else { return rect }
+        let cell = highlighter?.widestCharacterWidth
+            ?? fontAtInsertionPoint().map { Fonts.characterWidth(of: $0) } ?? 0
+        return NSRect(x: rect.minX, y: rect.minY, width: rect.width + cell, height: rect.height)
     }
 
     private func glyphAlignedCaret(_ rect: NSRect) -> NSRect {

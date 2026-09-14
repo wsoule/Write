@@ -42,6 +42,10 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
     private var italicFont: NSFont = .systemFont(ofSize: 12)
     private var headingFonts: [NSFont] = []
 
+    /// The widest character cell any of those faces paints (the H1's). The
+    /// block caret's erase has to cover it, whatever line the caret is on.
+    private(set) var widestCharacterWidth: CGFloat = 0
+
     /// Heading sizes relative to the body, H1 through H6. Gentler than
     /// Obsidian's because a monospaced face at 1.4 line height gets airy fast.
     static let headingScales: [CGFloat] = [1.6, 1.4, 1.25, 1.1, 1.0, 1.0]
@@ -85,6 +89,8 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         headingFonts = Self.headingScales.map { scale in
             Fonts.bold(Fonts.editor(size: (baseFont.pointSize * scale).rounded()))
         }
+        widestCharacterWidth = ([baseFont, boldFont, italicFont] + headingFonts)
+            .map { Fonts.characterWidth(of: $0) }.max() ?? 0
     }
 
     // MARK: - Selection

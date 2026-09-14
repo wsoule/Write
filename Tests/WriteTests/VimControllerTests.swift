@@ -223,4 +223,22 @@ final class VimControllerTests: XCTestCase {
         type("i")
         XCTAssertFalse(textView.vim!.showsBlockCaret)
     }
+
+    /// AppKit erases the caret by invalidating its 1pt rect and clips the
+    /// redraw that follows to it, so the block only shows if that rect is
+    /// widened. The erase comes after the caret has moved, so it must cover
+    /// the widest cell the document holds, not the cell the caret is now on.
+    func testCaretInvalidationIsWidenedToTheWidestCellOutsideInsertMode() {
+        type("i# Heading\rbody\u{1B}")
+        let heading = document.textStorage.attribute(.font, at: 2, effectiveRange: nil) as! NSFont
+        let bar = NSRect(x: 20, y: 0, width: 1, height: 30)
+        let widened = textView.widenedToBlockCaret(bar)
+        XCTAssertEqual(widened.origin, bar.origin)
+        XCTAssertEqual(widened.height, bar.height)
+        XCTAssertGreaterThanOrEqual(widened.width, 1 + Fonts.characterWidth(of: heading))
+        let paragraph = NSRect(x: 0, y: 0, width: 600, height: 30)
+        XCTAssertEqual(textView.widenedToBlockCaret(paragraph), paragraph, "wider invalidations are not the caret's")
+        type("i")
+        XCTAssertEqual(textView.widenedToBlockCaret(bar), bar, "insert mode keeps the stock bar")
+    }
 }
