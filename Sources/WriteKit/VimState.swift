@@ -10,6 +10,10 @@ public enum VimKey: Equatable {
     case escape
     case returnKey
     case backspace
+    /// Tab and Shift-Tab indent and outdent the line rather than type, so
+    /// an insert session containing one cannot be replayed as text.
+    case tab
+    case backtab
     case control(Character)
     /// A key vim has no name for that the text view would act on: a dead
     /// key, forward delete. Refused outside insert mode; inside it, the
@@ -223,7 +227,7 @@ extension VimState {
             return motion(.displayLineDown, context: context)
         case .backspace:
             return motion(.left, context: context)
-        case .control, .unknown:
+        case .control, .tab, .backtab, .unknown:
             return fail()
         }
     }
@@ -630,7 +634,7 @@ extension VimState {
             } else {
                 insertedText = nil
             }
-        case .control, .unknown:
+        case .control, .tab, .backtab, .unknown:
             // Anything else escapes the reducer's model of "what got typed";
             // give up on replaying this session rather than replay garbage.
             insertedText = nil

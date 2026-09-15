@@ -54,7 +54,9 @@ public enum MarkdownEdits {
     /// over the same lines.
     private static func reindent(_ string: NSString, selection: NSRange, inserting: Bool) -> TextEdit? {
         let block = lines(touching: selection, in: string)
-        let lines = string.substring(with: block).split(separator: "\n", omittingEmptySubsequences: false)
+        // Foundation's split, not Swift's: "\r\n" is one Character to Swift,
+        // and a CRLF file would come back as a single line.
+        let lines = string.substring(with: block).components(separatedBy: "\n")
         // Characters added (+) or removed (−) at the start of each line.
         let deltas = lines.map { inserting ? 1 : -leadingIndent(of: $0) }
         guard deltas.contains(where: { $0 != 0 }) else { return nil }
@@ -68,9 +70,14 @@ public enum MarkdownEdits {
         } else {
             location = selection.location - min(offsetInFirstLine, -deltas[0])
         }
+        // The end only loses the characters before it on its own line, so a
+        // selection that ends inside an indent stays on that line.
+        let lastLineStart = VimMotions.lineStart(of: block.upperBound, in: string)
+        let endShift = deltas.dropLast().reduce(0, +)
+            + max(deltas[deltas.count - 1], -(selection.upperBound - lastLineStart))
         let length = selection.length == 0
             ? 0
-            : selection.upperBound + deltas.reduce(0, +) - location
+            : selection.upperBound + endShift - location
         let newSelection = NSRange(location: location, length: max(0, length))
 
         if lines.count == 1 {
@@ -88,7 +95,7 @@ public enum MarkdownEdits {
 
     /// How many characters of one indent level start `line`: a tab, or up to
     /// four spaces.
-    private static func leadingIndent(of line: Substring) -> Int {
+    private static func leadingIndent(of line: String) -> Int {
         if line.first == "\t" { return 1 }
         return min(4, line.prefix { $0 == " " }.count)
     }

@@ -313,11 +313,7 @@ final class VimControllerTests: XCTestCase {
 
 extension VimControllerTests {
     private func press(_ character: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) {
-        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
-                                     windowNumber: window.windowNumber, context: nil,
-                                     characters: character, charactersIgnoringModifiers: character,
-                                     isARepeat: false, keyCode: keyCode)!
-        textView.keyDown(with: event)
+        textView.keyDown(with: keyEvent(character, flags: modifiers, keyCode: keyCode))
     }
 
     func testTabInInsertModeIndentsTheWholeLine() {
@@ -332,6 +328,15 @@ extension VimControllerTests {
         press("\u{19}", keyCode: 48, modifiers: .shift)
         XCTAssertEqual(text, "- item")
         XCTAssertEqual(caret, 6)
+    }
+
+    func testDotAfterShiftTabDoesNotWriteAControlCharacter() {
+        type("i\t- item")
+        press("\u{19}", keyCode: 48, modifiers: .shift)
+        type("\u{1B}")
+        type(".")
+        XCTAssertFalse(text.contains("\u{19}"), "U+0019 must never reach the document")
+        XCTAssertEqual(text, "- item")
     }
 
     func testATabRendersFourColumnsWide() {

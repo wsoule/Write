@@ -97,6 +97,8 @@ final class VimController {
         switch first {
         case "\r", "\n": return .returnKey
         case "\u{7F}", "\u{08}": return .backspace
+        case "\t": return .tab
+        case "\u{19}": return .backtab   // Shift-Tab arrives as U+0019
         case "\u{F728}": return .unknown   // forward delete edits
         default:
             // Arrow keys and friends arrive as private-use characters; vim

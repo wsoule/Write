@@ -509,4 +509,23 @@ final class VimStateTests: XCTestCase {
         XCTAssertFalse(commands.contains { if case .replace = $0 { return true } else { return false } },
                         "no document mutation should escape visual mode's `.`")
     }
+
+    func testTabAndShiftTabMakeAnInsertSessionUnrepeatable() {
+        // The keys indent the line rather than type text, so replaying them
+        // as typed characters would put a tab or a control character into
+        // the document.
+        for key in [VimKey.tab, VimKey.backtab] {
+            var state = VimState()
+            state = VimState.reduce(state, key: .char("i"), context: VimContext(text: "", caret: 0)).0
+            state = VimState.reduce(state, key: .char("a"), context: VimContext(text: "a", caret: 1)).0
+            state = VimState.reduce(state, key: key, context: VimContext(text: "\ta", caret: 2)).0
+            state = VimState.reduce(state, key: .escape, context: VimContext(text: "\ta", caret: 2)).0
+            XCTAssertNil(state.lastChange, "\(key) must not leave a replayable insert session")
+        }
+    }
+
+    func testTabInNormalModeBeeps() {
+        let (_, commands) = VimState.reduce(VimState(), key: .tab, context: VimContext(text: "abc", caret: 0))
+        XCTAssertEqual(commands, [.beep])
+    }
 }

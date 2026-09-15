@@ -316,6 +316,31 @@ final class IndentTests: XCTestCase {
         XCTAssertEqual(MarkdownEdits.outdent(in: "\tx", selection: caret(0))?.selection, caret(0))
     }
 
+    func testOutdentKeepsASelectionEndThatSitsInsideTheLastLinesIndent() {
+        // Shift-Down keeps the column, so the end often lands inside an
+        // indent; only the characters before it on its own line are lost.
+        XCTAssertEqual(MarkdownEdits.outdent(in: "    a\n    b", selection: NSRange(location: 2, length: 6))?.selection,
+                       NSRange(location: 0, length: 2))
+        XCTAssertEqual(MarkdownEdits.outdent(in: "\ta\n    b", selection: NSRange(location: 0, length: 4))?.selection,
+                       NSRange(location: 0, length: 2))
+    }
+
+    func testIndentAndOutdentTreatCRLFLinesSeparately() {
+        XCTAssertEqual(MarkdownEdits.indent(in: "a\r\nb\r\nc", selection: NSRange(location: 0, length: 8)).replacement,
+                       "\ta\r\n\tb\r\n\tc")
+        XCTAssertEqual(MarkdownEdits.outdent(in: "\ta\r\n\tb", selection: NSRange(location: 0, length: 6))?.replacement,
+                       "a\r\nb")
+    }
+
+    func testASelectionStartingMidLineShiftsWithItsFirstLine() {
+        // "ab\ncd", "b\nc" selected: the tab goes before "ab", so the
+        // selection slides right by one and still covers "b\nc".
+        XCTAssertEqual(MarkdownEdits.indent(in: "ab\ncd", selection: NSRange(location: 1, length: 3)).selection,
+                       NSRange(location: 2, length: 4))
+        XCTAssertEqual(MarkdownEdits.outdent(in: "\tab\n\tcd", selection: NSRange(location: 2, length: 4))?.selection,
+                       NSRange(location: 1, length: 3))
+    }
+
     func testShiftTabOutdentsEveryIndentedLineInASelection() {
         let edit = MarkdownEdits.outdent(in: "\ta\nb\n\tc", selection: NSRange(location: 0, length: 6))
         XCTAssertEqual(edit?.range, NSRange(location: 0, length: 7), "the whole third line is touched")
