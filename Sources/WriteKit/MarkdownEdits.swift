@@ -15,6 +15,84 @@ public enum MarkdownEdits {
                                            length: (selected as NSString).length))
     }
 
+    // MARK: - Indenting
+
+    /// Tab indents the caret's line, or every line a selection touches, by
+    /// one tab, wherever the caret sits: `- ` then Tab is a nested item.
+    /// Inside a code fence Tab is just a tab at the caret.
+    public static func indent(in text: String, selection: NSRange) -> TextEdit {
+        let string = text as NSString
+        let range = clamped(selection, in: text)
+        if SmartReturn.isInsideFence(string, before: range.location) {
+            return TextEdit(range: range, replacement: "\t")
+        }
+        // Inserting always changes something, so the edit is never nil.
+        return reindent(string, selection: range, inserting: true)!
+    }
+
+    /// Shift-Tab removes one level of indent — a tab, or up to four spaces
+    /// for Markdown that arrived space-indented — from each line the
+    /// selection touches. Nil when there is nothing to remove.
+    public static func outdent(in text: String, selection: NSRange) -> TextEdit? {
+        reindent(text as NSString, selection: clamped(selection, in: text), inserting: false)
+    }
+
+    /// The whole lines the selection touches. A selection that ends at the
+    /// start of a line does not include that line.
+    private static func lines(touching selection: NSRange, in string: NSString) -> NSRange {
+        let start = VimMotions.lineStart(of: selection.location, in: string)
+        var last = selection.upperBound
+        if selection.length > 0, last > start, string.character(at: last - 1) == VimMotions.newline {
+            last -= 1
+        }
+        let end = VimMotions.lineEnd(of: last, in: string)
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// Adds a tab to, or strips one indent level from, the start of every
+    /// touched line, keeping the caret on the same character and a selection
+    /// over the same lines.
+    private static func reindent(_ string: NSString, selection: NSRange, inserting: Bool) -> TextEdit? {
+        let block = lines(touching: selection, in: string)
+        let lines = string.substring(with: block).split(separator: "\n", omittingEmptySubsequences: false)
+        // Characters added (+) or removed (−) at the start of each line.
+        let deltas = lines.map { inserting ? 1 : -leadingIndent(of: $0) }
+        guard deltas.contains(where: { $0 != 0 }) else { return nil }
+
+        let offsetInFirstLine = selection.location - block.location
+        let location: Int
+        if inserting {
+            // A caret moves past the new tab; a selection anchored at the
+            // line start keeps the tab inside it.
+            location = selection.location + (selection.length == 0 || offsetInFirstLine > 0 ? 1 : 0)
+        } else {
+            location = selection.location - min(offsetInFirstLine, -deltas[0])
+        }
+        let length = selection.length == 0
+            ? 0
+            : selection.upperBound + deltas.reduce(0, +) - location
+        let newSelection = NSRange(location: location, length: max(0, length))
+
+        if lines.count == 1 {
+            return inserting
+                ? TextEdit(range: NSRange(location: block.location, length: 0), replacement: "\t",
+                           selection: newSelection)
+                : TextEdit(range: NSRange(location: block.location, length: -deltas[0]), replacement: "",
+                           selection: newSelection)
+        }
+        let rebuilt = zip(lines, deltas).map { line, delta in
+            inserting ? "\t" + line : String(line.dropFirst(-delta))
+        }
+        return TextEdit(range: block, replacement: rebuilt.joined(separator: "\n"), selection: newSelection)
+    }
+
+    /// How many characters of one indent level start `line`: a tab, or up to
+    /// four spaces.
+    private static func leadingIndent(of line: Substring) -> Int {
+        if line.first == "\t" { return 1 }
+        return min(4, line.prefix { $0 == " " }.count)
+    }
+
     /// Builds a Markdown link, using the pasteboard URL when there is one and
     /// selecting whichever half still needs the writer's attention.
     public static func link(in text: String, selection: NSRange,

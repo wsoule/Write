@@ -310,3 +310,36 @@ final class VimControllerTests: XCTestCase {
         XCTAssertEqual(textView.widenedToBlockCaret(bar), bar, "insert mode keeps the stock bar")
     }
 }
+
+extension VimControllerTests {
+    private func press(_ character: String, keyCode: UInt16, modifiers: NSEvent.ModifierFlags = []) {
+        let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                                     windowNumber: window.windowNumber, context: nil,
+                                     characters: character, charactersIgnoringModifiers: character,
+                                     isARepeat: false, keyCode: keyCode)!
+        textView.keyDown(with: event)
+    }
+
+    func testTabInInsertModeIndentsTheWholeLine() {
+        type("i- item")
+        press("\t", keyCode: 48)
+        XCTAssertEqual(text, "\t- item")
+        XCTAssertEqual(caret, 7, "the caret keeps its place in the text")
+    }
+
+    func testShiftTabInInsertModeOutdentsTheLine() {
+        type("i\t- item")
+        press("\u{19}", keyCode: 48, modifiers: .shift)
+        XCTAssertEqual(text, "- item")
+        XCTAssertEqual(caret, 6)
+    }
+
+    func testATabRendersFourColumnsWide() {
+        type("i\tx")
+        let layoutManager = textView.layoutManager!
+        layoutManager.ensureLayout(for: textView.textContainer!)
+        let x = layoutManager.location(forGlyphAt: layoutManager.glyphIndexForCharacter(at: 1)).x
+        let column = Fonts.characterWidth(of: textView.font!)
+        XCTAssertEqual(x, column * 4, accuracy: 0.5)
+    }
+}

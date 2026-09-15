@@ -22,6 +22,15 @@ public enum SmartReturn {
         }
     }()
 
+    /// Whether `position` sits inside an unclosed ``` fence: an odd number
+    /// of fence lines precede it.
+    static func isInsideFence(_ string: NSString, before position: Int) -> Bool {
+        let before = string.substring(to: min(position, string.length))
+        let fences = fencePattern.numberOfMatches(
+            in: before, options: [], range: NSRange(location: 0, length: (before as NSString).length))
+        return fences % 2 == 1
+    }
+
     public static func edit(in text: String, selection: NSRange, softBreak: Bool) -> TextEdit {
         if softBreak {
             return TextEdit(range: selection, replacement: "\n")
@@ -32,10 +41,7 @@ public enum SmartReturn {
         let selectionEnd = min(selection.upperBound, string.length)
 
         // Inside an unclosed code fence, Return is just a newline.
-        let before = string.substring(to: caret)
-        let fences = fencePattern.numberOfMatches(
-            in: before, options: [], range: NSRange(location: 0, length: (before as NSString).length))
-        if fences % 2 == 1 {
+        if isInsideFence(string, before: caret) {
             return TextEdit(range: selection, replacement: "\n")
         }
 

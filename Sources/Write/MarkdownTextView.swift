@@ -39,7 +39,7 @@ final class MarkdownTextView: NSTextView {
         self.font = font
         typingAttributes = [.font: font,
                             .foregroundColor: Palette.text,
-                            .paragraphStyle: MarkdownHighlighter.paragraphStyle]
+                            .paragraphStyle: MarkdownHighlighter.paragraphStyle(for: font)]
         needsDisplay = true
     }
 
@@ -70,6 +70,18 @@ final class MarkdownTextView: NSTextView {
 
     override func insertLineBreak(_ sender: Any?) {
         apply(SmartReturn.edit(in: string, selection: selectedRange(), softBreak: true))
+    }
+
+    /// Tab indents the line the caret is on (a nested list item, usually),
+    /// not the spot the caret happens to be at; Shift-Tab undoes one level.
+    override func insertTab(_ sender: Any?) {
+        apply(MarkdownEdits.indent(in: string, selection: selectedRange()))
+    }
+
+    override func insertBacktab(_ sender: Any?) {
+        if let edit = MarkdownEdits.outdent(in: string, selection: selectedRange()) {
+            apply(edit)
+        }
     }
 
     override func deleteBackward(_ sender: Any?) {
@@ -254,7 +266,7 @@ final class MarkdownTextView: NSTextView {
         let attributes: [NSAttributedString.Key: Any] = [
             .font: font,
             .foregroundColor: Palette.muted,
-            .paragraphStyle: MarkdownHighlighter.paragraphStyle,
+            .paragraphStyle: MarkdownHighlighter.paragraphStyle(for: font),
         ]
         let origin = NSPoint(x: textContainerInset.width + (textContainer?.lineFragmentPadding ?? 0),
                              y: textContainerInset.height)

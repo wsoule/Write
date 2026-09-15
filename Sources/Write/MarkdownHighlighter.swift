@@ -91,6 +91,7 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         }
         widestCharacterWidth = ([baseFont, boldFont, italicFont] + headingFonts)
             .map { Fonts.characterWidth(of: $0) }.max() ?? 0
+        paragraphStyle = Self.paragraphStyle(for: baseFont)
     }
 
     // MARK: - Selection
@@ -121,16 +122,22 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
 
     // MARK: - Attributes
 
-    static let paragraphStyle: NSParagraphStyle = {
+    /// The line height, and a tab that is four columns of `font` rather
+    /// than AppKit's 28-point stops, which land nowhere in a mono grid.
+    static func paragraphStyle(for font: NSFont) -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
         style.lineHeightMultiple = MarkdownHighlighter.lineHeightMultiple
+        style.tabStops = []
+        style.defaultTabInterval = Fonts.characterWidth(of: font) * 4
         return style
-    }()
+    }
+
+    private(set) var paragraphStyle: NSParagraphStyle = MarkdownHighlighter.paragraphStyle(for: .systemFont(ofSize: 12))
 
     var baseAttributes: [NSAttributedString.Key: Any] {
         [.font: baseFont,
          .foregroundColor: palette.text,
-         .paragraphStyle: Self.paragraphStyle,
+         .paragraphStyle: paragraphStyle,
          .kern: 0]
     }
 
@@ -302,7 +309,7 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         return [.font: tinyFont,
                 .foregroundColor: NSColor.clear,
                 .kern: -advance,
-                .paragraphStyle: Self.paragraphStyle]
+                .paragraphStyle: paragraphStyle]
     }
 
     /// Moves a line-relative range into storage coordinates, clamped to the

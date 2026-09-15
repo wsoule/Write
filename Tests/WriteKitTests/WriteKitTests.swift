@@ -258,3 +258,68 @@ final class RecentsFilterTests: XCTestCase {
         XCTAssertEqual(RecentsFilter.filter(items, query: "a", name: \.name), [items[1]])
     }
 }
+
+final class IndentTests: XCTestCase {
+    private func caret(_ at: Int) -> NSRange { NSRange(location: at, length: 0) }
+
+    func testTabIndentsTheWholeLineWhereverTheCaretIs() {
+        let edit = MarkdownEdits.indent(in: "- item", selection: caret(6))
+        XCTAssertEqual(edit, TextEdit(range: NSRange(location: 0, length: 0), replacement: "\t",
+                                      selection: caret(7)))
+        let mid = MarkdownEdits.indent(in: "one\n- item\ntwo", selection: caret(6))
+        XCTAssertEqual(mid.range, NSRange(location: 4, length: 0))
+        XCTAssertEqual(mid.selection, caret(7))
+    }
+
+    func testTabOnAnEmptyLineStillIndentsIt() {
+        XCTAssertEqual(MarkdownEdits.indent(in: "a\n", selection: caret(2)),
+                       TextEdit(range: NSRange(location: 2, length: 0), replacement: "\t", selection: caret(3)))
+    }
+
+    func testTabIndentsEveryLineASelectionTouches() {
+        let edit = MarkdownEdits.indent(in: "a\nb\nc", selection: NSRange(location: 0, length: 5))
+        XCTAssertEqual(edit.range, NSRange(location: 0, length: 5))
+        XCTAssertEqual(edit.replacement, "\ta\n\tb\n\tc")
+        XCTAssertEqual(edit.selection, NSRange(location: 0, length: 8), "the same lines stay selected")
+    }
+
+    func testASelectionEndingAtAColumnZeroLeavesThatLineAlone() {
+        let edit = MarkdownEdits.indent(in: "a\nb\nc", selection: NSRange(location: 0, length: 4))
+        XCTAssertEqual(edit.range, NSRange(location: 0, length: 3), "c's line is not touched")
+        XCTAssertEqual(edit.replacement, "\ta\n\tb")
+    }
+
+    func testTabInsideACodeFenceIsJustATab() {
+        let text = "```\ncode"
+        XCTAssertEqual(MarkdownEdits.indent(in: text, selection: caret(8)),
+                       TextEdit(range: NSRange(location: 8, length: 0), replacement: "\t", selection: caret(9)))
+    }
+
+    func testShiftTabRemovesOneLeadingTab() {
+        let edit = MarkdownEdits.outdent(in: "\t\t- item", selection: caret(5))
+        XCTAssertEqual(edit, TextEdit(range: NSRange(location: 0, length: 1), replacement: "", selection: caret(4)))
+    }
+
+    func testShiftTabRemovesUpToFourLeadingSpaces() {
+        XCTAssertEqual(MarkdownEdits.outdent(in: "    x", selection: caret(5))?.range, NSRange(location: 0, length: 4))
+        XCTAssertEqual(MarkdownEdits.outdent(in: "  x", selection: caret(3))?.range, NSRange(location: 0, length: 2))
+        XCTAssertEqual(MarkdownEdits.outdent(in: "      x", selection: caret(7))?.range,
+                       NSRange(location: 0, length: 4), "never more than one level")
+    }
+
+    func testShiftTabWithNothingToRemoveIsANoOp() {
+        XCTAssertNil(MarkdownEdits.outdent(in: "plain", selection: caret(3)))
+        XCTAssertNil(MarkdownEdits.outdent(in: "a\nb", selection: NSRange(location: 0, length: 3)))
+    }
+
+    func testShiftTabKeepsTheCaretOnTheLineWhenItSatInTheIndent() {
+        XCTAssertEqual(MarkdownEdits.outdent(in: "\tx", selection: caret(0))?.selection, caret(0))
+    }
+
+    func testShiftTabOutdentsEveryIndentedLineInASelection() {
+        let edit = MarkdownEdits.outdent(in: "\ta\nb\n\tc", selection: NSRange(location: 0, length: 6))
+        XCTAssertEqual(edit?.range, NSRange(location: 0, length: 7), "the whole third line is touched")
+        XCTAssertEqual(edit?.replacement, "a\nb\nc")
+        XCTAssertEqual(edit?.selection, NSRange(location: 0, length: 4))
+    }
+}
