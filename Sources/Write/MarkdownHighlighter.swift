@@ -166,7 +166,9 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         guard editedMask.contains(.editedCharacters) else { return }
         // Already inside the storage's editing transaction, so attributes are
         // applied directly rather than opening a nested one.
-        highlight(textStorage, in: (textStorage.string as NSString).paragraphRange(for: editedRange))
+        let string = textStorage.string as NSString
+        highlight(textStorage, in: MarkdownTable.expandedRange(string.paragraphRange(for: editedRange),
+                                                               in: string))
     }
 
     func rehighlightEverything() {
@@ -195,9 +197,15 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
 
         let hidden = hiddenMarkerAttributes()
         string.enumerateSubstrings(in: scope, options: [.byLines, .substringNotRequired]) {
-            _, lineRange, _, _ in
+            _, lineRange, enclosingRange, _ in
             let line = string.substring(with: lineRange)
-            self.highlightLine(line, at: lineRange.location, in: storage, hidden: hidden)
+            if MarkdownTable.isRow(line) {
+                self.highlightTableRow(line, at: lineRange.location, in: storage,
+                                       isHeader: self.nextLineIsDelimiter(after: enclosingRange,
+                                                                          in: string))
+            } else {
+                self.highlightLine(line, at: lineRange.location, in: storage, hidden: hidden)
+            }
         }
 
         highlightSearchMatches(in: storage, range: scope)
@@ -277,6 +285,58 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
     private func touches(_ range: NSRange) -> Bool {
         guard let selection else { return false }
         return selection.location <= range.upperBound && selection.upperBound >= range.location
+    }
+
+    /// Table rows keep every character visible — collapsing markers would
+    /// knock the columns out of line — so markers are dimmed instead.
+    private func highlightTableRow(_ line: String, at offset: Int, in storage: NSTextStorage,
+                                   isHeader: Bool) {
+        if MarkdownTable.isDelimiterRow(line) {
+            storage.addAttribute(.foregroundColor, value: palette.marker,
+                                 range: shifted(NSRange(location: 0, length: (line as NSString).length),
+                                                by: offset, within: storage))
+            return
+        }
+
+        if isHeader {
+            storage.addAttribute(.font, value: boldFont,
+                                 range: shifted(NSRange(location: 0, length: (line as NSString).length),
+                                                by: offset, within: storage))
+        }
+
+        for markup in MarkdownSyntax.inlineMarkup(in: line) {
+            let content = shifted(markup.content, by: offset, within: storage)
+            switch markup.kind {
+            case .bold:
+                storage.addAttribute(.font, value: boldFont, range: content)
+            case .italic:
+                storage.addAttribute(.font, value: italicFont, range: content)
+            case .link:
+                storage.addAttributes([.foregroundColor: palette.link,
+                                       .underlineStyle: NSUnderlineStyle.single.rawValue],
+                                      range: content)
+            case .code:
+                storage.addAttribute(.backgroundColor, value: palette.codeBackground,
+                                     range: shifted(markup.range, by: offset, within: storage))
+            }
+            for marker in markup.markers {
+                storage.addAttribute(.foregroundColor, value: palette.marker,
+                                     range: shifted(marker, by: offset, within: storage))
+            }
+        }
+
+        for pipe in MarkdownTable.pipeRanges(in: line) {
+            storage.addAttribute(.foregroundColor, value: palette.marker,
+                                 range: shifted(pipe, by: offset, within: storage))
+        }
+    }
+
+    private func nextLineIsDelimiter(after enclosingRange: NSRange, in string: NSString) -> Bool {
+        guard enclosingRange.upperBound < string.length else { return false }
+        let next = string.lineRange(for: NSRange(location: enclosingRange.upperBound, length: 0))
+        var content = string.substring(with: next)
+        while content.hasSuffix("\n") || content.hasSuffix("\r") { content.removeLast() }
+        return MarkdownTable.isDelimiterRow(content)
     }
 
     private func highlightSearchMatches(in storage: NSTextStorage, range: NSRange) {

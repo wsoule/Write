@@ -58,6 +58,12 @@ the source stays plain Markdown. Put the caret on or next to a span and its
 markers come back, dimmed, so you can edit them; the same goes for a heading's
 `#`. Headings scale from H1 down to H6.
 
+Tables keep themselves aligned. Start a line with `|`, type the header cells
+and press Return: the `| --- |` row is written for you and the caret moves into
+the first cell of a new row. `⇥` and `⇧⇥` move between cells, adding a row past
+the last one, and Return on an empty last row ends the table. Every Return or
+`⇥` pads the columns again, keeping `:--` / `:-:` / `--:` alignment.
+
 Pasting a URL over selected text turns it into a Markdown link instead of
 replacing it.
 

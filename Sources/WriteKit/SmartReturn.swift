@@ -45,6 +45,10 @@ public enum SmartReturn {
             return TextEdit(range: selection, replacement: "\n")
         }
 
+        if let tableEdit = MarkdownTable.returnEdit(in: text, selection: selection) {
+            return tableEdit
+        }
+
         let lineStart = lineStart(in: string, before: caret)
         let line = string.substring(with: NSRange(location: lineStart, length: caret - lineStart))
         let lineRange = NSRange(location: 0, length: (line as NSString).length)

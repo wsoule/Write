@@ -72,13 +72,24 @@ final class MarkdownTextView: NSTextView {
         apply(SmartReturn.edit(in: string, selection: selectedRange(), softBreak: true))
     }
 
-    /// Tab indents the line the caret is on (a nested list item, usually),
-    /// not the spot the caret happens to be at; Shift-Tab undoes one level.
+    /// In a table Tab moves between cells. Elsewhere it indents the line the
+    /// caret is on (a nested list item, usually), not the spot the caret
+    /// happens to be at; Shift-Tab undoes one level.
     override func insertTab(_ sender: Any?) {
+        if !hasMarkedText(),
+           let edit = MarkdownTable.tabEdit(in: string, selection: selectedRange(), backward: false) {
+            apply(edit)
+            return
+        }
         apply(MarkdownEdits.indent(in: string, selection: selectedRange()))
     }
 
     override func insertBacktab(_ sender: Any?) {
+        if !hasMarkedText(),
+           let edit = MarkdownTable.tabEdit(in: string, selection: selectedRange(), backward: true) {
+            apply(edit)
+            return
+        }
         if let edit = MarkdownEdits.outdent(in: string, selection: selectedRange()) {
             apply(edit)
         }
@@ -120,8 +131,14 @@ final class MarkdownTextView: NSTextView {
     /// Applies an edit through the text view so undo, the delegate and the
     /// highlighter all see it as one change.
     func apply(_ edit: TextEdit) {
-        guard let textStorage = self.textStorage,
-              shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
+        guard let textStorage = self.textStorage else { return }
+        if edit.range.length == 0, edit.replacement.isEmpty {
+            // Nothing to change, only somewhere for the caret to go.
+            setSelectedRange(edit.selection)
+            scrollRangeToVisible(edit.selection)
+            return
+        }
+        guard shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
 
         textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
         didChangeText()

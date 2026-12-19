@@ -348,3 +348,85 @@ final class IndentTests: XCTestCase {
         XCTAssertEqual(edit?.selection, NSRange(location: 0, length: 4))
     }
 }
+
+final class MarkdownTableTests: XCTestCase {
+    private func apply(_ edit: TextEdit?, to text: String) -> (String, Int)? {
+        guard let edit else { return nil }
+        return ((text as NSString).replacingCharacters(in: edit.range, with: edit.replacement),
+                edit.selection.location)
+    }
+
+    private func returnAt(_ text: String, _ position: Int) -> (String, Int)? {
+        apply(MarkdownTable.returnEdit(in: text, selection: NSRange(location: position, length: 0)),
+              to: text)
+    }
+
+    private func tabAt(_ text: String, _ position: Int, backward: Bool = false) -> (String, Int)? {
+        apply(MarkdownTable.tabEdit(in: text, selection: NSRange(location: position, length: 0),
+                                    backward: backward), to: text)
+    }
+
+    func testRecognisesRowsAndDelimiters() {
+        XCTAssertTrue(MarkdownTable.isRow("| a | b |"))
+        XCTAssertTrue(MarkdownTable.isRow("  |a"))
+        XCTAssertFalse(MarkdownTable.isRow("a | b"))
+        XCTAssertTrue(MarkdownTable.isDelimiterRow("|---|:-:|--:|"))
+        XCTAssertFalse(MarkdownTable.isDelimiterRow("| a | b |"))
+        XCTAssertEqual(MarkdownTable.cells(of: "| a | b \\| c |"), ["a", "b \\| c"])
+        XCTAssertEqual(MarkdownTable.cells(of: "| a | b"), ["a", "b"])
+    }
+
+    func testReturnOnTheHeaderWritesTheDelimiterAndANewRow() {
+        let text = "| Name | Age |"
+        let result = returnAt(text, 14)
+        XCTAssertEqual(result?.0, "| Name | Age |\n| ---- | --- |\n|      |     |")
+        XCTAssertEqual(result?.1, 32) // first cell of the new row
+    }
+
+    func testReturnAddsAnAlignedRow() {
+        let text = "| a | b |\n|---|---|\n| longer | x |"
+        let result = returnAt(text, (text as NSString).length)
+        XCTAssertEqual(result?.0, """
+            | a      | b   |
+            | ------ | --- |
+            | longer | x   |
+            |        |     |
+            """)
+    }
+
+    func testReturnOnAnEmptyLastRowEndsTheTable() {
+        let text = "| a | b |\n|---|---|\n|   |   |"
+        XCTAssertEqual(returnAt(text, (text as NSString).length)?.0, "| a | b |\n|---|---|\n\n")
+    }
+
+    func testAlignmentIsKept() {
+        let text = "| a | b | c |\n|:--|:-:|--:|\n| 1 | 2 | 3 |"
+        XCTAssertEqual(tabAt(text, 2)?.0,
+                       "| a   |  b  |   c |\n| :-- | :-: | --: |\n| 1   |  2  |   3 |")
+    }
+
+    func testTabMovesBetweenCellsAndAddsARowAtTheEnd() {
+        let text = "| a | b |\n| --- | --- |\n| c | d |"
+        // From "a" to the end of "b", once the columns are padded.
+        XCTAssertEqual(tabAt(text, 2)?.1, 9)
+        // From "b" past the delimiter to the end of "c".
+        let fromB = tabAt(text, 7)
+        XCTAssertEqual(fromB?.1, 31)
+        // From "d" a new row is added.
+        let fromD = tabAt(text, (text as NSString).length - 2)
+        XCTAssertTrue(fromD?.0.hasSuffix("| c   | d   |\n|     |     |") ?? false)
+        // Shift-Tab from "c" back over the delimiter to "b".
+        XCTAssertEqual(tabAt(text, 27, backward: true)?.1, 9)
+    }
+
+    func testOutsideATableNothingChanges() {
+        XCTAssertNil(returnAt("prose", 5))
+        XCTAssertNil(tabAt("```\n| a |", 8))
+    }
+
+    func testSmartReturnUsesTheTable() {
+        let edit = SmartReturn.edit(in: "| a |", selection: NSRange(location: 5, length: 0),
+                                    softBreak: false)
+        XCTAssertTrue(edit.replacement.contains("| --- |"))
+    }
+}
