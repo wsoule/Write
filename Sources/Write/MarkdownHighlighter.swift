@@ -108,16 +108,23 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         // edit that shortened it; clamp rather than trust either range.
         let old = selection.map { clamp($0, to: string.length) }
         selection = clamp(newSelection, to: string.length)
+        restyleParagraphs(of: [selection, old].compactMap { $0 }, in: textStorage)
+    }
 
-        var ranges = [string.paragraphRange(for: selection!)]
-        if let old {
-            let previous = string.paragraphRange(for: old)
-            if !NSEqualRanges(previous, ranges[0]) { ranges.append(previous) }
+    private func restyleParagraphs(of ranges: [NSRange], in textStorage: NSTextStorage) {
+        let string = textStorage.string as NSString
+        var paragraphs: [NSRange] = []
+        for range in ranges {
+            let paragraph = string.paragraphRange(for: clamp(range, to: string.length))
+            if !paragraphs.contains(paragraph) { paragraphs.append(paragraph) }
         }
 
-        textStorage.beginEditing()
-        for range in ranges { highlight(textStorage, in: range) }
-        textStorage.endEditing()
+        // One transaction each: a shared one lays out everything in between.
+        for paragraph in paragraphs {
+            textStorage.beginEditing()
+            highlight(textStorage, in: paragraph)
+            textStorage.endEditing()
+        }
     }
 
     // MARK: - Attributes
@@ -147,9 +154,17 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
         guard query != searchQuery || currentMatchLocation != self.currentMatchLocation else {
             return
         }
-        searchQuery = query
+        let previous = self.currentMatchLocation
         self.currentMatchLocation = currentMatchLocation
-        rehighlightEverything()
+        guard query == searchQuery, let textStorage = self.textStorage else {
+            searchQuery = query
+            rehighlightEverything()
+            return
+        }
+        // Same query: only the match that was current and the one that now is
+        // change colour.
+        restyleParagraphs(of: [previous, currentMatchLocation].compactMap { $0 }
+            .map { NSRange(location: $0, length: 0) }, in: textStorage)
     }
 
     private func clamp(_ range: NSRange, to length: Int) -> NSRange {
@@ -164,11 +179,36 @@ final class MarkdownHighlighter: NSObject, NSTextStorageDelegate {
                      range editedRange: NSRange,
                      changeInLength delta: Int) {
         guard editedMask.contains(.editedCharacters) else { return }
+        // Text after the edit moved, and its styling with it. Move what that
+        // styling was based on too, or restyling "the paragraph the caret
+        // left" or "the old current match" would look in the wrong place.
+        selection = selection.map {
+            let start = moved($0.location, by: delta, editedRange: editedRange)
+            let end = moved($0.upperBound, by: delta, editedRange: editedRange)
+            return NSRange(location: start, length: max(0, end - start))
+        }
+        currentMatchLocation = currentMatchLocation.map {
+            moved($0, by: delta, editedRange: editedRange)
+        }
+
         // Already inside the storage's editing transaction, so attributes are
         // applied directly rather than opening a nested one.
         let string = textStorage.string as NSString
-        highlight(textStorage, in: MarkdownTable.expandedRange(string.paragraphRange(for: editedRange),
-                                                               in: string))
+        // One character more, so an edit that ends in a newline also covers
+        // the rest of the line it split.
+        let edited = clamp(NSRange(location: editedRange.location, length: editedRange.length + 1),
+                           to: string.length)
+        let scope = MarkdownTable.expandedRange(string.paragraphRange(for: edited), in: string)
+        highlight(textStorage, in: scope)
+        // Fonts were substituted before this was called; have it done again
+        // for characters the editor's font lacks, such as emoji.
+        textStorage.invalidateAttributes(in: scope)
+    }
+
+    /// Where a position from before an edit is after it.
+    private func moved(_ position: Int, by delta: Int, editedRange: NSRange) -> Int {
+        if position >= editedRange.upperBound - delta { return position + delta }
+        return min(position, editedRange.upperBound)
     }
 
     func rehighlightEverything() {
