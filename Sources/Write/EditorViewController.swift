@@ -261,16 +261,45 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, FindBarD
     func findBar(_ bar: FindBar, replaceAllWith replacement: String) {
         guard !bar.query.isEmpty, !matches.isEmpty else { return }
 
+        // One edit from the first match to the last. An edit per match would
+        // send each one through the delegate, which finds and restyles again.
+        let first = matches[0].location
+        let last = matches[matches.count - 1]
+        let span = NSRange(location: first, length: last.upperBound - first)
+        let string = textView.string as NSString
+        let replaced = NSMutableString()
+        var copied = first
+        for range in matches {
+            replaced.append(string.substring(with: NSRange(location: copied,
+                                                           length: range.location - copied)))
+            replaced.append(replacement)
+            copied = range.upperBound
+        }
+
+        let caret = NSRange(location: first + (replacement as NSString).length, length: 0)
         let undoManager = document.undoManager
         undoManager?.beginUndoGrouping()
-        // Back to front, so each replacement leaves the earlier offsets intact.
-        for range in matches.reversed() {
-            textView.apply(TextEdit(range: range, replacement: replacement))
-        }
+        // Left alone, undo would select everything between the first and last
+        // match, for the next key to replace. Undo runs a group backwards, so
+        // what must happen after the text is back is registered before it.
+        select(last, whenUndoing: true)
+        textView.apply(TextEdit(range: span, replacement: replaced as String, selection: caret))
+        select(caret, whenUndoing: false)
         undoManager?.endUndoGrouping()
         undoManager?.setActionName("Replace All")
 
         recomputeMatches(query: bar.query)
+    }
+
+    /// Adds a selection to the open undo group, made on undo or on redo.
+    private func select(_ range: NSRange, whenUndoing: Bool) {
+        guard let undoManager = document.undoManager else { return }
+        undoManager.registerUndo(withTarget: self) { [unowned undoManager] editor in
+            editor.select(range, whenUndoing: whenUndoing)
+            guard undoManager.isUndoing == whenUndoing else { return }
+            editor.textView.setSelectedRange(range)
+            editor.textView.scrollRangeToVisible(range)
+        }
     }
 
     func findBarDidClose(_ bar: FindBar) {
