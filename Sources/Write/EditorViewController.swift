@@ -207,8 +207,10 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, FindBarD
     func textDidChange(_ notification: Notification) {
         scheduleWordCount()
         document.noteTextEdited()
+        // The caret stays where the person is typing. Selecting the current
+        // match here would put the next letter in its place.
         if !findBar.isHidden {
-            recomputeMatches(query: findBar.query, keepingIndex: true)
+            refreshMatches(query: findBar.query, keepingIndex: true)
         }
     }
 
@@ -312,10 +314,18 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, FindBarD
     private func step(by direction: Int) {
         guard !matches.isEmpty else { return }
         matchIndex = (matchIndex + direction + matches.count) % matches.count
-        showCurrentMatch()
+        markCurrentMatch()
+        selectCurrentMatch()
     }
 
+    /// Finds again and goes to the current match, selecting it.
     private func recomputeMatches(query: String, keepingIndex: Bool = false) {
+        refreshMatches(query: query, keepingIndex: keepingIndex)
+        selectCurrentMatch()
+    }
+
+    /// Finds again and updates the count and the highlights, nothing else.
+    private func refreshMatches(query: String, keepingIndex: Bool) {
         let previousIndex = matchIndex
         matches = ranges(of: query, in: textView.string)
 
@@ -326,14 +336,16 @@ final class EditorViewController: NSViewController, NSTextViewDelegate, FindBarD
         } else {
             matchIndex = 0
         }
-        showCurrentMatch()
+        markCurrentMatch()
     }
 
-    private func showCurrentMatch() {
+    private func markCurrentMatch() {
         let location = matches.indices.contains(matchIndex) ? matches[matchIndex].location : nil
         document.highlighter.setSearch(query: findBar.query, currentMatchLocation: location)
         findBar.showMatches(index: matchIndex, of: matches.count)
+    }
 
+    private func selectCurrentMatch() {
         guard matches.indices.contains(matchIndex) else { return }
         textView.setSelectedRange(matches[matchIndex])
         textView.scrollRangeToVisible(matches[matchIndex])

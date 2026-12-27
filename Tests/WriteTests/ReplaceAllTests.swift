@@ -211,6 +211,43 @@ final class ReplaceAllTests: XCTestCase {
         assertStyledAsFresh("previous, wrapped")
     }
 
+    // MARK: - Typing with the bar open
+
+    private func type(_ text: String) {
+        for character in text {
+            textView.insertText(String(character), replacementRange: NSRange(location: NSNotFound, length: 0))
+            settle()
+        }
+    }
+
+    /// Each letter goes in after the last one, and no match is replaced.
+    func testTypingWithTheBarOpenStaysWhereItIs() throws {
+        try open("one cat two cat end")
+        try find("cat")
+        textView.setSelectedRange(NSRange(location: 19, length: 0))
+        type(" of it")
+        XCTAssertEqual(snapshot, Snapshot(text: "one cat two cat end of it", selection: NSRange(location: 25, length: 0),
+                                          matches: "1/2", edited: true))
+        textView.deleteBackward(nil); settle()
+        XCTAssertEqual(snapshot.text, "one cat two cat end of i")
+        XCTAssertEqual(snapshot.selection, NSRange(location: 24, length: 0))
+        assertStyledAsFresh("typed at the end")
+    }
+
+    /// The count and highlights still follow the text, and Next still goes on.
+    func testTypingAMatchWithTheBarOpenCountsIt() throws {
+        try open("one cat two cat end")
+        try find("cat")
+        textView.setSelectedRange(NSRange(location: 19, length: 0))
+        type(" cat")
+        XCTAssertEqual(snapshot, Snapshot(text: "one cat two cat end cat", selection: NSRange(location: 23, length: 0),
+                                          matches: "1/3", edited: true))
+        assertStyledAsFresh("typed a match")
+        editor.findNext(nil)
+        XCTAssertEqual(snapshot.selection, NSRange(location: 12, length: 3))
+        XCTAssertEqual(snapshot.matches, "2/3")
+    }
+
     // MARK: - Styling
 
     /// The storage's styling against the same text styled from nothing.
